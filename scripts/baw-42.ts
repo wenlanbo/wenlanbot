@@ -18,12 +18,12 @@ import {
   http,
   isAddress,
   parseUnits,
-  zeroAddress,
   type Address,
   type Hex,
 } from "viem";
 import { bsc } from "viem/chains";
 import { lensV2Abi, marketAbi, routerV2Abi } from "../references/abis.ts";
+import { describeIntegrator, loadIntegrator } from "./integrator.ts";
 
 // === ADDRESSES (BSC Mainnet) ===
 const ROUTER: Address = getAddress("0x888888886619275d33c00D3BC62DF94D700DCD42");
@@ -34,6 +34,8 @@ const BINANCE_CHAIN_ID = "56";
 const TICK = 10n ** 16n; // 0.01 OT
 const DEFAULT_SLIPPAGE_PCT = 5;
 const BLITZ_SLIPPAGE_PCT = 10;
+// Integrator fee on every buy and sell (default 40 bps to Binance's integrator; override in .env, see scripts/integrator.ts)
+const INTEGRATOR = loadIntegrator();
 
 const publicClient = createPublicClient({
   chain: bsc,
@@ -160,10 +162,10 @@ async function quoteMint(market: Address, tokenId: bigint, amount: bigint, usdt:
     address: LENS,
     abi: lensV2Abi,
     functionName: "simulateMint",
-    args: [market, tokenId, amount, true, "0x", encodeDataGuess(0n, 100n, smartEps(usdt)), 0n],
+    args: [market, tokenId, amount, true, "0x", encodeDataGuess(0n, 100n, smartEps(usdt)), INTEGRATOR.integratorFeeBps],
   });
   const [pre, post, quote] = result;
-  return { priceBefore: pre.price, priceAfter: post.price, otOut: quote.otToUser, fee: quote.collateralToTreasury };
+  return { priceBefore: pre.price, priceAfter: post.price, otOut: quote.otToUser, fee: quote.collateralToTreasury, integratorFee: quote.collateralToIntegrator };
 }
 
 function mintCalldata(market: Address, wallet: Address, tokenId: bigint, amount: bigint, otOut: bigint, minOut: bigint, usdt: number): Hex {
@@ -177,8 +179,8 @@ function mintCalldata(market: Address, wallet: Address, tokenId: bigint, amount:
       { isMint: true, amount, isExactIn: true, minOutOrMaxIn: minOut },
       "0x",
       encodeDataGuess(otOut, 50n, smartEps(usdt)),
-      zeroAddress,
-      0n,
+      INTEGRATOR.integratorAddress,
+      INTEGRATOR.integratorFeeBps,
     ],
   });
 }
@@ -254,7 +256,7 @@ async function cmdBuy(argv: string[]): Promise<void> {
   console.log(`  minimum (slip):  ${fmt(minOut)} OT  (${Number(slipBps) / 100}% slippage; below this the tx reverts)`);
   console.log(`  price:           ${fmt(q.priceBefore)} -> ${fmt(q.priceAfter)} (your buy moves the curve)`);
   console.log(`  avg paid per OT: ${fmt(avgPrice)} incl. fee`);
-  console.log(`  fee:             ${fmt(q.fee)} USDT`);
+  console.log(`  fee:             ${fmt(q.fee)} USDT protocol + ${fmt(q.integratorFee)} USDT integrator (${describeIntegrator(INTEGRATOR)})`);
 
   const txs: Tx[] = [];
   if (allowance < amount) {
@@ -296,7 +298,7 @@ async function cmdSell(argv: string[]): Promise<void> {
     address: LENS,
     abi: lensV2Abi,
     functionName: "simulateRedeem",
-    args: [market, tokenId, amount, true, "0x", "0x", 0n],
+    args: [market, tokenId, amount, true, "0x", "0x", INTEGRATOR.integratorFeeBps],
   });
   const [pre, post, quote] = result;
   const minOut = (quote.collateralToUser * (10000n - slipBps)) / 10000n;
@@ -307,7 +309,7 @@ async function cmdSell(argv: string[]): Promise<void> {
   console.log(`  minimum (slip):  ${fmt(minOut)} USDT  (${Number(slipBps) / 100}% slippage; below this the tx reverts)`);
   console.log(`  amount x price:  ${fmt(marketValue)} USDT; the gap to "expected" is the redeem tax + fee`);
   console.log(`  price:           ${fmt(pre.price)} -> ${fmt(post.price)}`);
-  console.log(`  fee:             ${fmt(quote.collateralToTreasury)} USDT`);
+  console.log(`  fee:             ${fmt(quote.collateralToTreasury)} USDT protocol + ${fmt(quote.collateralToIntegrator)} USDT integrator (${describeIntegrator(INTEGRATOR)})`);
 
   const txs: Tx[] = [];
   if (allowance < amount) {
@@ -330,8 +332,8 @@ async function cmdSell(argv: string[]): Promise<void> {
         { isMint: false, amount, isExactIn: true, minOutOrMaxIn: minOut },
         "0x",
         "0x",
-        zeroAddress,
-        0n,
+        INTEGRATOR.integratorAddress,
+        INTEGRATOR.integratorFeeBps,
       ],
     }),
   });
@@ -662,6 +664,7 @@ Usage:
   bun scripts/baw-42.ts blitz <tokenId|random> <usdt> --dry-run preview only, never sends
 
 Environment: BSC_RPC (optional, defaults to https://bsc-dataseed.bnbchain.org)
+             INTEGRATOR_ADDRESS / INTEGRATOR_FEE_BPS (optional; default ${describeIntegrator(INTEGRATOR)})
 Tutorial: docs/binance-agentic-wallet-tutorial.md`);
 }
 

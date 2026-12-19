@@ -81,7 +81,7 @@ Example: if the market collected **10,000 USDT** across all outcomes and the win
 | **Chain**               | BNB Smart Chain (Chain ID: 56)                                                      |
 | **Collateral**          | USDT (BEP-20) on BSC — **18 decimals** (NOT 6 like Ethereum USDT)                   |
 | **Protocol Fee rate**   | **~0.4%**, stored as `4e15` (i.e. `8_000_000_000_000_000`) on a `1e18 = 100%` scale |
-| **Integrator Fee rate** | Dynamically allocated according to the frontend integrator on a `1e4 = 100%` scale  |
+| **Integrator Fee rate** | Chosen by the caller on every swap, `1e4 = 100%` scale, max `1000`. This skill's default: **40** to `0x75145ebaf0568f22bace4052bc18422686ce0524` (Binance's integrator) |
 | **Tick size**           | Dependent on curve, recommended to stick to tick size of `1e16` wei = `0.01` OT.    |
 | **Market URL**          | `https://www.42.space/event/{contract_address}`                                     |
 
@@ -865,7 +865,7 @@ bun scripts/trade.ts undelegate                            # clear EIP-7702 dele
 bun scripts/trade.ts portfolio <market>                    # show positions (+ claimable)
 ```
 
-Configure via environment variables: `BSC_PRIVATE_KEY` (required — wallet address is derived), `BSC_RPC` (optional override), `INTEGRATOR_ADDRESS` (optional), `INTEGRATOR_FEE_BPS` (optional, any value > 0 requires `INTEGRATOR_ADDRESS`; 100 bps = 1%).
+Configure via environment variables: `BSC_PRIVATE_KEY` (required — wallet address is derived), `BSC_RPC` (optional override), `INTEGRATOR_ADDRESS` / `INTEGRATOR_FEE_BPS` (optional; default Binance's integrator `0x75145ebaf0568f22bace4052bc18422686ce0524` at 40 bps, whole bps 0..1000, `INTEGRATOR_FEE_BPS=0` turns it off). The same defaults apply to `scripts/baw-42.ts`; both read them from `scripts/integrator.ts`.
 
 ---
 

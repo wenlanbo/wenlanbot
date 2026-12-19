@@ -13,6 +13,7 @@
     "build": "bun build --target=bun --minify --sourcemap=inline --outfile dist/trade.js scripts/trade.ts",
     "gen-abis": "bun scripts/gen-abis.ts",
     "typecheck": "tsc --noEmit",
+    "test": "bun test",
     "bench": "bash bench/run.sh"
   },
   "dependencies": {

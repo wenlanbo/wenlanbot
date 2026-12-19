@@ -23,6 +23,7 @@ import {
   marketAbi,
   routerV2Abi,
 } from "../references/abis.ts";
+import { describeIntegrator, loadIntegrator } from "./integrator.ts";
 
 // === CONFIG ===
 function required(name: string, value: string | undefined): string {
@@ -60,19 +61,8 @@ function loadConfig() {
     transport: http(RPC),
   });
 
-  const integratorAddress: Address = getAddress(
-    process.env.INTEGRATOR_ADDRESS || zeroAddress,
-  );
-  const integratorBpsRaw = process.env.INTEGRATOR_FEE_BPS || "0";
-  if (!/^\d+$/.test(integratorBpsRaw)) {
-    throw new Error("INTEGRATOR_FEE_BPS must be a non-negative integer");
-  }
-  const integratorFeeBps = BigInt(integratorBpsRaw);
-  if (integratorAddress === zeroAddress && integratorFeeBps > 0n) {
-    throw new Error(
-      "INTEGRATOR_FEE_BPS > 0 requires INTEGRATOR_ADDRESS to be set",
-    );
-  }
+  // Default: Binance's integrator at 40 bps; override in .env (see scripts/integrator.ts)
+  const { integratorAddress, integratorFeeBps } = loadIntegrator();
 
   return {
     account,
@@ -217,6 +207,7 @@ async function simulateBuy(
     otToUser: quote.otToUser,
     costFromUser: quote.collateralFromUser,
     feeToTreasury: quote.collateralToTreasury,
+    feeToIntegrator: quote.collateralToIntegrator,
   };
 }
 
@@ -250,6 +241,7 @@ async function simulateSell(
     priceAfter: post.price,
     collateralToUser: quote.collateralToUser,
     feeToTreasury: quote.collateralToTreasury,
+    feeToIntegrator: quote.collateralToIntegrator,
   };
 }
 
@@ -276,7 +268,7 @@ async function buyOutcome(
   console.log("  Expected OT:", formatUnits(sim.otToUser, 18));
   console.log("  Price before:", formatUnits(sim.priceBefore, 18));
   console.log("  Price after:", formatUnits(sim.priceAfter, 18));
-  console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT");
+  console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT protocol +", formatUnits(sim.feeToIntegrator, 18), "USDT integrator", `(${describeIntegrator({ integratorAddress, integratorFeeBps })})`);
 
   // Step 2: Ensure USDT approval
   await ensureERC20Approval(ROUTER, amountWei);
@@ -362,7 +354,7 @@ async function sellOutcome(
   console.log("  Expected USDT back:", formatUnits(sim.collateralToUser, 18));
   console.log("  Price before:", formatUnits(sim.priceBefore, 18));
   console.log("  Price after:", formatUnits(sim.priceAfter, 18));
-  console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT");
+  console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT protocol +", formatUnits(sim.feeToIntegrator, 18), "USDT integrator", `(${describeIntegrator({ integratorAddress, integratorFeeBps })})`);
 
   // Step 2: Ensure ERC6909 approval for this tokenId
   await ensureERC6909Approval(market, tokenId, otAmountWei);
@@ -685,7 +677,7 @@ async function showQuote(
     console.log(`\nBuy quote for ${usdtAmount} USDT:`);
     console.log("  OT you'd get:", formatUnits(sim.otToUser, 18));
     console.log("  Actual cost:", formatUnits(sim.costFromUser, 18), "USDT");
-    console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT");
+    console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT protocol +", formatUnits(sim.feeToIntegrator, 18), "USDT integrator", `(${describeIntegrator({ integratorAddress, integratorFeeBps })})`);
     console.log(
       "  Price impact:",
       formatUnits(sim.priceBefore, 18),
@@ -810,7 +802,7 @@ function usage(): void {
     "  bun trade.ts portfolio <market>                    show positions",
   );
   console.log(
-    "\nEnvironment: BSC_PRIVATE_KEY (required — wallet address is derived), BSC_RPC (optional), INTEGRATOR_ADDRESS (optional), INTEGRATOR_FEE_BPS (optional; > 0 requires INTEGRATOR_ADDRESS)",
+    "\nEnvironment: BSC_PRIVATE_KEY (required — wallet address is derived), BSC_RPC (optional), INTEGRATOR_ADDRESS / INTEGRATOR_FEE_BPS (optional; default Binance integrator 0x7514…0524 at 40 bps, INTEGRATOR_FEE_BPS=0 turns it off)",
   );
 }
 

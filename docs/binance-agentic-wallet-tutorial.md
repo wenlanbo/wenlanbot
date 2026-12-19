@@ -185,7 +185,10 @@ before you commit.
 
 - Regular markets: about 1% per trade in our test (0.0099 USDT on a 1 USDT buy). SKILL.md lists a lower
   protocol rate, so go by the `fee` line in each quote, which comes from 42's own simulation.
-- Blitz: 1.0% protocol fee (plus an integrator fee in apps that charge one).
+- Blitz: 1.0% protocol fee.
+- Integrator fee: `baw-42.ts` adds **0.40%** (40 bps) on every buy and sell, paid to Binance's integrator
+  `0x7514…0524`, the same rate Binance Agentic Wallet trades pay. Quotes show it next to the protocol fee.
+  To change or turn it off, set `INTEGRATOR_ADDRESS` / `INTEGRATOR_FEE_BPS` in `.env` (`INTEGRATOR_FEE_BPS=0` = off).
 
 ---
 
@@ -216,7 +219,7 @@ Buy BNB (tokenId 2) with 1 USDT
   expected:        31.51 OT
   minimum (slip):  29.9345 OT  (5% slippage; below this the tx reverts)
   price:           0.03141667 -> 0.03141730 (your buy moves the curve)
-  fee:             0.0099 USDT
+  fee:             0.0099 USDT protocol + 0.0040 USDT integrator (0x75145EbAF0568f22baCE4052bc18422686cE0524 at 40 bps (0.40%))
 
 Transactions (run in order; wait for each to be mined before previewing the next):
   1. approve the 42 Router to spend exactly 1 USDT

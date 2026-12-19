@@ -22,6 +22,8 @@ A complete, agent-agnostic guide for AI agents to trade prediction markets on [4
 
 ### Before your first trade: price curve and slippage
 
+- **Fees.** Each buy and sell pays 42's protocol fee plus a **0.40% integrator fee** to Binance's integrator (`0x7514…0524`), the same rate Binance Agentic Wallet trades pay today. Both tools use this default for both options; override it with `INTEGRATOR_ADDRESS` / `INTEGRATOR_FEE_BPS` in `.env`. Every quote prints both fees.
+
 - **Prices move with every trade.** Each outcome is priced by a bonding curve: buying pushes its price up, selling pushes it down. Price is **not** probability.
 - **Slippage is your safety floor.** Every trade carries a minimum amount out (default 5%, 10% for Blitz). If the price moves further before your tx is mined, it reverts instead of filling at a worse price.
 - **Selling early costs more than the fee.** Sells before resolution pay a dynamic *redeem tax*. In our test, buying for 1 USDT and selling straight back returned 0.76 USDT (−24%). Buy what you're willing to hold until resolution.
@@ -80,8 +82,8 @@ cp .env.example .env
 |---|---|---|
 | `BSC_PRIVATE_KEY` | yes | `0x` + 64 hex. Wallet address is derived automatically. |
 | `BSC_RPC` | no | Defaults to `https://bsc-dataseed.bnbchain.org`. |
-| `INTEGRATOR_ADDRESS` | no | Integrator wallet to receive trade fees. Optional. |
-| `INTEGRATOR_FEE_BPS` | no | Integrator fee in basis points (100 bps = 1%). Defaults to `0`. Any value > 0 requires `INTEGRATOR_ADDRESS` to be set. |
+| `INTEGRATOR_ADDRESS` | no | Address that receives the integrator fee. Defaults to Binance's integrator `0x75145ebaf0568f22bace4052bc18422686ce0524`. |
+| `INTEGRATOR_FEE_BPS` | no | Integrator fee in whole basis points (100 bps = 1%, max 1000). Defaults to `40` (0.40%). `0` turns it off. |
 | `BSC_WALLET_ADDRESS` | only for `monitor.js` | `trade.ts` derives this from `BSC_PRIVATE_KEY`. |
 | `SLACK_WEBHOOK`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `MONITOR_*` | optional | See `SKILL.md` §7 for the full list. |
 
