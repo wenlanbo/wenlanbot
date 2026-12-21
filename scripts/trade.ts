@@ -757,6 +757,10 @@ async function claimCommand(argv: readonly string[]) {
   for (let i = 0; i < targets.length; i += 32) await claimMarkets(targets.slice(i, i + 32));
 }
 
+// Legs are quoted independently. In 42 markets each outcome token has its own bonding curve, so earlier legs
+// of the multicall do not move a later leg's price: a read-only eth_call of a 3-leg multicall at 200 USDT per
+// leg with floors 0.01% under independent quotes filled (BSC, 2026-12-20), and Lens simulateMints returns the
+// same per-leg quotes. A market type that shared one curve across outcomes would need sequential quotes.
 async function buyCommand(argv: readonly string[]) {
   const raw = req(argv, 3, "market");
   if (!isAddress(raw)) throw new Error("invalid market");

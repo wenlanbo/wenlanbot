@@ -882,7 +882,7 @@ bun scripts/trade.ts                                       # wallet status + del
 bun scripts/trade.ts info <market>                         # market details + all outcome prices
 bun scripts/trade.ts quote <market> <tokenId> [usdt]       # price quote (uses Lens V2)
 bun scripts/trade.ts markets [--status live|ended|finalised] [--category <slug>] [--search <words>] [--limit 1..50]
-bun scripts/trade.ts positions                            # open positions and unclaimed winners
+bun scripts/trade.ts positions                            # open positions and finalised, unclaimed ones
 bun scripts/trade.ts claim all                            # sequential claims, including Blitz
 bun scripts/trade.ts buy <market> <tokenId[:usdt],...> <usdt> [slip%]
 bun scripts/trade.ts buy 0xMARKET_ADDRESS 1 10            # one outcome

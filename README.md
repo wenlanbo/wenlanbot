@@ -71,7 +71,7 @@ bun scripts/trade.ts info 0xMARKET_ADDRESS
 
 # Trade
 bun scripts/trade.ts markets [--status live|ended|finalised] [--category <slug>] [--search <words>] [--limit 1..50]
-bun scripts/trade.ts positions                            # open positions and unclaimed winners
+bun scripts/trade.ts positions                            # open positions and finalised, unclaimed ones
 bun scripts/trade.ts claim all                            # sequential claims, including Blitz
 bun scripts/trade.ts claim <market> [market2 ...]         # claim selected markets
 bun scripts/trade.ts buy <market> <tokenId[:usdt],...> <usdt> [slip%]

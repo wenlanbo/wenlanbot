@@ -39,7 +39,12 @@ export function approvalAmount(current: bigint, needed: bigint): bigint {
 }
 
 export async function requireV2(market: Address, readVersion: (market: Address) => Promise<number>) {
-  const version = await readVersion(market).catch(() => undefined);
+  let version: number;
+  try { version = await readVersion(market); }
+  catch (error) {
+    // A revert or an RPC failure is not proof either way: refuse, but say we couldn't check.
+    throw new Error(`could not check that ${market} is a 42 V2 market: ${error instanceof Error ? error.message : String(error)}`);
+  }
   if (version !== 2) throw new Error(`${market} is not a 42 V2 market`);
 }
 

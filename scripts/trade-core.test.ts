@@ -42,7 +42,7 @@ test("only Router version 2 passes, including when a read reverts", async () => 
   const message = `${market} is not a 42 V2 market`;
   for (const version of [0, 1, 3])
     await expect(requireV2(market, async () => version)).rejects.toThrow(message);
-  await expect(requireV2(market, async () => { throw new Error("revert"); })).rejects.toThrow(message);
+  await expect(requireV2(market, async () => { throw new Error("revert"); })).rejects.toThrow(`could not check that ${market} is a 42 V2 market: revert`);
 });
 
 test("approval replaces insufficient allowance with exactly the input", () => {

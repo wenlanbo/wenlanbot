@@ -14,6 +14,7 @@ const row = { market: a, outcome, size: "20", pnl: "-1" };
 const response = (data: unknown[], hasMore: unknown = false) => ({data, pagination: {hasMore}});
 
 test("market filters, sanitisation, malformed rows and volumes", async () => {
+  expect(marketOptions(["--category","  sports "]).category).toBe("sports");
   const lines = await markets(["--search","WINS red","--category","sports"], async path => {
     expect(path).toBe("/markets?status=live&order=volume&limit=100&category=sports&offset=0");
     return response([market, {...market, status:"ended"}, null, {...market, outcomes:[{}]},
@@ -82,7 +83,7 @@ test("claim all combines Blitz snapshot and finalised open rows once", async () 
 
 test("claimable-only snapshot suppresses empty message", async () => {
   const snapshot = await positions(a, async path => response(path.includes("closed-") ? [{market:b}] : []));
-  expect(positionLines(snapshot)).toEqual(["Claimable (finalised winners not yet claimed):",b]);
+  expect(positionLines(snapshot)).toEqual(["Finalised, not yet claimed (claim all clears these, including losing tokens):",b]);
   expect(positionLines({...snapshot, closed:[]})).toEqual(["No open positions."]);
 });
 

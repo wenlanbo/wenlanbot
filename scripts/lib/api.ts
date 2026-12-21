@@ -41,7 +41,7 @@ export function marketOptions(args: readonly string[]) {
   if (!statuses.includes(status) || !/^\d+$/.test(limit) || +limit < 1 || +limit > 50)
     throw new Error("Expected live, ended or finalised and limit 1..50");
   const words = options.get("--search")?.trim().toLowerCase().split(/\s+/) ?? [];
-  return { status, words, limit: +limit, category: options.get("--category") };
+  return { status, words, limit: +limit, category: options.get("--category")?.trim() };
 }
 
 export function marketLine(value: unknown, options: ReturnType<typeof marketOptions>) {
@@ -94,7 +94,7 @@ export function positionLines({ open, closed, skipped }: Positions) {
   if (!open.length && !closed.length) lines.push("No open positions.");
   for (const rows of [open, closed]) {
     if (!rows.length) continue;
-    lines.push(rows === open ? "Open positions:" : "Claimable (finalised winners not yet claimed):");
+    lines.push(rows === open ? "Open positions:" : "Finalised, not yet claimed (claim all clears these, including losing tokens):");
     const groups = new Map<Address, string[]>();
     for (const {market, detail} of rows) {
       if (!groups.has(market)) groups.set(market, []);
