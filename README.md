@@ -4,21 +4,16 @@ A complete, agent-agnostic guide for AI agents to trade prediction markets on [4
 
 ## What's Included
 
-- **docs/binance-agentic-wallet-tutorial.md** — Step-by-step setup: Binance Agentic Wallet → first trade on 42 (start here if you're new)
-- **scripts/baw-42.ts** — 42 helper for the Binance Agentic Wallet (`baw` CLI): quotes, buy/sell/claim transactions, Blitz rounds
 - **SKILL.md** — Full trading guide: market mechanics, REST API, on-chain trading, optional 0x and Privy integrations
 - **references/** — Complete smart contract ABIs (Router, Factory, Curve)
 - **scripts/trade.ts** — CLI trading tool for a raw private-key wallet (TypeScript/Bun)
 
-## Two ways to trade
+## Using a Binance Agentic Wallet?
 
-| | **A. Binance Agentic Wallet** (recommended for new users) | **B. Private key** |
-|---|---|---|
-| Wallet | Keyless MPC wallet in the Binance App, driven by the `baw` CLI | Your own BSC key in `.env` |
-| Limits | Daily limits + risk checks set in the Binance App | None beyond your balance |
-| Signing | Each tx is previewed (simulated + risk-checked) by Binance, then executed | `trade.ts` signs directly |
-| Tool | `scripts/baw-42.ts` | `scripts/trade.ts` |
-| Not supported | `bebe-claim` / `undelegate` (EIP-7702) | — |
+The keyless Binance Agentic Wallet (`baw` CLI) has its own skill, reviewed for Binance's skills hub:
+[wenlanbo/42space-binance-skill](https://github.com/wenlanbo/42space-binance-skill). It previews every
+transaction through Binance before it executes. This repo is the general toolkit for a wallet you hold the
+key to (`scripts/trade.ts`), plus `scripts/monitor.js`.
 
 ### Before your first trade: price curve and slippage
 
@@ -26,13 +21,10 @@ A complete, agent-agnostic guide for AI agents to trade prediction markets on [4
 - **Slippage is your safety floor.** Every trade carries a minimum amount out (default 5%, 10% for Blitz). If the price moves further before your tx is mined, it reverts instead of filling at a worse price.
 - **Selling early costs more than the fee.** Sells before resolution pay a dynamic *redeem tax*. In our test, buying for 1 USDT and selling straight back returned 0.76 USDT (−24%). Buy what you're willing to hold until resolution.
 
-Details in [Step 7 of the tutorial](docs/binance-agentic-wallet-tutorial.md#step-7-understand-pricing-before-you-trade).
-
 ## Prerequisites
 
 - **[Bun](https://bun.sh)** — primary runtime. `curl -fsSL https://bun.sh/install | bash`
 - **B-USDT (BEP-20, 18 decimals)** for trade collateral and a little **BNB** for gas, on BSC.
-- Option A also needs the **Binance App** and **Node.js 18+** (for the `baw` CLI).
 - Optional: a private BSC RPC (`BSC_RPC`). The default (`https://bsc-dataseed.bnbchain.org`) works for light use but is rate-limited.
 
 ## Install
@@ -43,27 +35,7 @@ cd wenlanbot
 bun install
 ```
 
-## Option A: Binance Agentic Wallet
-
-Follow **[docs/binance-agentic-wallet-tutorial.md](docs/binance-agentic-wallet-tutorial.md)**. In short:
-
-```bash
-npm install -g @binance/agentic-wallet@1.12.0       # the baw CLI
-baw auth signin --json                               # scan the QR in the Binance App, then:
-baw auth verify --qrCodeId <qrCodeId> --json
-# Binance App → Agentic Wallet → Settings → turn on Developer Mode
-bun scripts/baw-42.ts wallet                         # your BSC address + balances; fund it with USDT + BNB on BSC
-
-bun scripts/baw-42.ts market 0xMARKET                # outcomes + tokenIds
-bun scripts/baw-42.ts buy 0xMARKET <tokenId> 1       # quote + the baw commands to run
-baw contract-call preview ... --json                 # read it, then:
-baw contract-call execute --requestId <id> --json
-bun scripts/baw-42.ts wait <txHash>
-```
-
-Also: `sell`, `claim`, `approve <usdt>` (0 = revoke), `blitz rounds`, `blitz <tokenId|random> <usdt> --dry-run|--yes`. See `bun scripts/baw-42.ts help`.
-
-## Option B: Private key (`scripts/trade.ts`)
+## Private key (`scripts/trade.ts`)
 
 Copy the example env and fill in your key:
 
@@ -127,7 +99,14 @@ Read `SKILL.md` — it contains everything needed to:
 2. Execute trades on-chain (buy, sell, claim)
 3. Optionally use 0x for token swaps and Privy for managed wallets
 
-If the user's wallet is a Binance Agentic Wallet, follow `docs/binance-agentic-wallet-tutorial.md` and use `scripts/baw-42.ts` to build transactions: always run `baw contract-call preview`, show the user the result, and get explicit confirmation before `execute`.
+If the user's wallet is a Binance Agentic Wallet, use [wenlanbo/42space-binance-skill](https://github.com/wenlanbo/42space-binance-skill) instead.
+
+## Disclaimer
+
+Not investment, financial, legal or tax advice. Prediction markets carry a substantial risk of loss, and
+on-chain transactions are final. 42.space's [Terms of Use](https://docs.42.space/legal/terms-of-use) apply to
+every trade, including its list of restricted countries. This software is provided as is, without warranty
+(see `LICENSE`). Only trade what you can afford to lose.
 
 ## License
 
