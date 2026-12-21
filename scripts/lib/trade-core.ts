@@ -9,6 +9,14 @@ export function parseSlippage(raw = "1"): bigint {
   return bps;
 }
 
+// Minimum output after slippage, floored; zero means the trade has no protection left, so refuse it.
+export function minimumOut(expected: bigint, slippageBips: bigint): bigint {
+  if (slippageBips < 0n || slippageBips >= 10000n) throw new Error("slippage must be below 100%");
+  const min = (expected * (10000n - slippageBips)) / 10000n;
+  if (min <= 0n) throw new Error("minimum output computed as zero");
+  return min;
+}
+
 export function parseAmount(raw: string): bigint {
   if (!/^\d+(\.\d{1,18})?$/.test(raw) || !/[1-9]/.test(raw))
     throw new Error("amount must be a positive plain decimal with at most 18 decimal places");

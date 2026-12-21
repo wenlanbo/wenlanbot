@@ -881,7 +881,13 @@ Full JSON ABIs are in the `references/` directory. Regenerate `references/abis.t
 bun scripts/trade.ts                                       # wallet status + delegation check
 bun scripts/trade.ts info <market>                         # market details + all outcome prices
 bun scripts/trade.ts quote <market> <tokenId> [usdt]       # price quote (uses Lens V2)
-bun scripts/trade.ts buy <market> <tokenId> <usdt> [slip%] # buy outcome tokens
+bun scripts/trade.ts markets [--status live|ended|finalised] [--category <slug>] [--search <words>] [--limit 1..50]
+bun scripts/trade.ts positions                            # open positions and unclaimed winners
+bun scripts/trade.ts claim all                            # sequential claims, including Blitz
+bun scripts/trade.ts buy <market> <tokenId[:usdt],...> <usdt> [slip%]
+bun scripts/trade.ts buy 0xMARKET_ADDRESS 1 10            # one outcome
+bun scripts/trade.ts buy 0xMARKET_ADDRESS 1,4 10          # 5 USDT each
+bun scripts/trade.ts buy 0xMARKET_ADDRESS 1:7,4:3 10      # 7 and 3 USDT
 bun scripts/trade.ts sell <market> <tokenId> <amt> [slip%] # sell outcome tokens
 bun scripts/trade.ts sell 0xMARKET_ADDRESS 1 all # sell the largest whole-tick amount held
 bun scripts/trade.ts claim <market> [market2 ...]          # claim per-market (N sequential txs)
@@ -896,7 +902,17 @@ Slippage defaults to 1% and accepts 0–99.99 in 0.01 percentage point steps.
 The CLI checks for V2 markets and approves only the trade amount when allowance is insufficient.
 Both claim commands skip unfinished markets and report the totals.
 
-Configure via environment variables: `BSC_PRIVATE_KEY` (required — wallet address is derived), `BSC_RPC` (optional override), `INTEGRATOR_ADDRESS` (optional), `INTEGRATOR_FEE_BPS` (optional, any value > 0 requires `INTEGRATOR_ADDRESS`; 100 bps = 1%).
+
+`markets` needs no key. It defaults to 20 live markets ordered by volume.
+Quote multi-word searches like `--search "red team"`. All words must appear across
+the question and outcome names within the first five pages (up to 500 markets).
+`positions` uses the key-derived address or, without a key, `BSC_WALLET_ADDRESS`.
+
+Multi-outcome buys use one atomic Router multicall. An exact-total USDT approval
+is a separate transaction if the current allowance is lower. Explicit stakes must
+sum to the total. Equal splits assign leftover wei in input order.
+
+Configure via environment variables: `BSC_PRIVATE_KEY` (required except for help, markets and address-only positions), `BSC_RPC` (optional override), `INTEGRATOR_ADDRESS` (optional), `INTEGRATOR_FEE_BPS` (optional, any value > 0 requires `INTEGRATOR_ADDRESS`; 100 bps = 1%).
 
 ---
 
