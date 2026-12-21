@@ -24,6 +24,11 @@ import {
   routerV2Abi,
 } from "../references/abis.ts";
 
+import { discoverClaims, markets, positions } from "./market-commands.ts";
+import { positionLines } from "./lib/api.ts";
+import { decimal, safeText } from "./lib/safe.ts";
+import { approvalCalldata, buyCalldata, minimumOut, parsePicks } from "./lib/multi-buy.ts";
+
 // === CONFIG ===
 function required(name: string, value: string | undefined): string {
   if (!value || value.length === 0)
@@ -779,9 +784,85 @@ async function showStatus(): Promise<void> {
 }
 
 // === CLI ===
+async function listMarkets(argv: readonly string[]) {
+  for (const line of await markets(argv.slice(3))) console.log(safeText(line, 700));
+}
+
+async function listPositions() {
+  const key = process.env.BSC_PRIVATE_KEY;
+  if (key && !/^0x[0-9a-fA-F]{64}$/.test(key))
+    throw new Error("BSC_PRIVATE_KEY must be 0x + 64 hex chars");
+  const user = key
+    ? privateKeyToAccount(key as Hex).address
+    : getAddress(required("BSC_WALLET_ADDRESS", process.env.BSC_WALLET_ADDRESS));
+  for (const line of positionLines(await positions(user))) console.log(safeText(line, 350));
+}
+
+async function checkMarket(market: Address) {
+  const version = await publicClient.readContract({
+    address: ROUTER, abi: routerV2Abi, functionName: "isMarketVersion", args: [market],
+  });
+  if (!version) throw new Error(`Unrecognised market ${market}`);
+}
+
+async function claimCommand(argv: readonly string[]) {
+  if (argv[3] !== "all") return claimMarkets(argv.slice(3));
+  if (argv.length !== 4) throw new Error("claim all takes no additional arguments");
+  const snapshot = await positions(WALLET);
+  if (snapshot.skipped) console.warn(`Skipped ${snapshot.skipped} malformed positions.`);
+  const targets = await discoverClaims(snapshot, async (markets) => {
+    const states = await readUserStates(markets, WALLET);
+    return states.map(s => s.state.isFinalised);
+  });
+  console.log(`Found ${targets.length} claimable markets.`);
+  if (!targets.length) return console.log("Nothing to claim.");
+  for (const market of targets) await checkMarket(market);
+  // claimMarkets accepts at most 32 markets per invocation.
+  for (let i = 0; i < targets.length; i += 32) await claimMarkets(targets.slice(i, i + 32));
+}
+
+async function sendBuyTransaction(to: Address, data: Hex) {
+  const hash = await walletClient.sendTransaction({account, chain: bsc, to, data});
+  const receipt = await publicClient.waitForTransactionReceipt({hash});
+  if (receipt.status !== "success") throw new Error(`tx reverted: ${hash}`);
+  console.log(`TX: ${hash}`);
+}
+
+async function buyCommand(argv: readonly string[]) {
+  const raw = req(argv, 3, "market");
+  if (!isAddress(raw)) throw new Error("Invalid market");
+  const market = getAddress(raw);
+  const usdt = req(argv, 5, "usdt");
+  const {total, picks} = parsePicks(req(argv, 4, "tokenId"), usdt);
+  const slip = argv[6] === undefined ? 1 : decimal(argv[6]);
+  if (!Number.isFinite(slip)) throw new Error("Invalid slippage");
+  await checkMarket(market);
+  if (picks.length === 1) return buyOutcome(market, Number(picks[0]!.tokenId), usdt, slip);
+
+  const legs = [];
+  for (const pick of picks) {
+    const stake = formatUnits(pick.amount, 18);
+    const sim = await simulateBuy(market, Number(pick.tokenId), stake);
+    const minOut = minimumOut(sim.otToUser, slip);
+    const dataGuess = encodeDataGuess(sim.otToUser, DEFAULT_MAX_ITER, smartEps(Number(stake)));
+    legs.push({...pick, minOut, dataGuess});
+    console.log(`tokenId ${pick.tokenId}: ${stake} USDT → ${formatUnits(sim.otToUser, 18)} OT (min ${formatUnits(minOut, 18)})`);
+  }
+  console.log(`Total: ${formatUnits(total, 18)} USDT`);
+  const data = buyCalldata(market, WALLET, legs, integratorAddress, integratorFeeBps);
+  const allowance = await publicClient.readContract({
+    address: USDT, abi: erc20Abi, functionName: "allowance", args: [WALLET, ROUTER],
+  });
+  if (allowance !== total) await sendBuyTransaction(USDT, approvalCalldata(ROUTER, total));
+  await sendBuyTransaction(ROUTER, data);
+}
+
 function usage(): void {
   console.log("42.space Trading CLI v3.1 (bun + viem + ts)\n");
   console.log("Usage:");
+  console.log("  bun trade.ts markets [--status live|ended|finalised] [--category <slug>] [--search <words>] [--limit 1..50]");
+  console.log("  bun trade.ts positions                             open and claimable positions");
+  console.log("  bun trade.ts claim all                             claim discovered markets sequentially");
   console.log(
     "  bun trade.ts                                       wallet status",
   );
@@ -792,7 +873,7 @@ function usage(): void {
     "  bun trade.ts quote <market> <tokenId> [usdt]       price quote + simulation",
   );
   console.log(
-    "  bun trade.ts buy <market> <tokenId> <usdt> [slip%] buy outcome tokens",
+    "  bun trade.ts buy <market> <tokenId[:usdt],...> <usdt> [slip%] e.g. 1,4 or 1:7,4:3",
   );
   console.log(
     "  bun trade.ts sell <market> <tokenId> <amt> [slip%] sell outcome tokens",
@@ -810,7 +891,7 @@ function usage(): void {
     "  bun trade.ts portfolio <market>                    show positions",
   );
   console.log(
-    "\nEnvironment: BSC_PRIVATE_KEY (required — wallet address is derived), BSC_RPC (optional), INTEGRATOR_ADDRESS (optional), INTEGRATOR_FEE_BPS (optional; > 0 requires INTEGRATOR_ADDRESS)",
+    "\nEnvironment: BSC_PRIVATE_KEY (optional for markets and help, positions can use BSC_WALLET_ADDRESS), BSC_RPC (optional), INTEGRATOR_ADDRESS (optional), INTEGRATOR_FEE_BPS (optional; > 0 requires INTEGRATOR_ADDRESS)",
   );
 }
 
@@ -833,13 +914,9 @@ const DISPATCH: Record<string, Action> = {
       parseInt(req(argv, 4, "tokenId"), 10),
       argv[5],
     ),
-  buy: async (argv) =>
-    buyOutcome(
-      req(argv, 3, "market"),
-      parseInt(req(argv, 4, "tokenId"), 10),
-      req(argv, 5, "usdt"),
-      argv[6] !== undefined ? parseFloat(argv[6]) : 1,
-    ),
+  markets: listMarkets,
+  positions: listPositions,
+  buy: buyCommand,
   sell: async (argv) =>
     sellOutcome(
       req(argv, 3, "market"),
@@ -847,7 +924,7 @@ const DISPATCH: Record<string, Action> = {
       req(argv, 5, "amount"),
       argv[6] !== undefined ? parseFloat(argv[6]) : 1,
     ),
-  claim: async (argv) => claimMarkets(argv.slice(3)),
+  claim: claimCommand,
   "bebe-claim": async (argv) => bebeClaimMarkets(argv.slice(3)),
   undelegate: async () => undelegateSelf(),
   portfolio: async (argv) => showPortfolio(req(argv, 3, "market")),
@@ -864,6 +941,7 @@ async function main(): Promise<void> {
     usage();
     process.exit(1);
   }
+  if (fn === listMarkets || fn === listPositions) return fn(process.argv);
   ({
     account,
     WALLET,
