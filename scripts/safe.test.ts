@@ -15,7 +15,7 @@ test("safeLines keeps line breaks and indentation but strips control and format 
 test("decimal accepts plain numbers only", () => {
   expect(decimal("1.5")).toBe(1.5);
   expect(decimal(2)).toBe(2);
-  for (const bad of ["", " ", null, undefined, "0x10", "1,5", "abc", Infinity, NaN]) expect(decimal(bad)).toBeNaN();
+  for (const bad of ["", " ", null, undefined, "0x10", "1,5", "abc", "1e400", "-1e400", Infinity, NaN]) expect(decimal(bad)).toBeNaN();
 });
 
 test("parseTokenId rejects anything but digits", () => {

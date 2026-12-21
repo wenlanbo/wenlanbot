@@ -21,7 +21,8 @@ export function safeLines(s: unknown, max = 2000): string {
 // Strict decimal parse for API figures: "", null, "0x10" and other junk give NaN, not a number.
 export function decimal(x: unknown): number {
   if (typeof x === "number") return Number.isFinite(x) ? x : NaN;
-  return typeof x === "string" && /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/.test(x) ? Number(x) : NaN;
+  const n = typeof x === "string" && /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/.test(x) ? Number(x) : NaN;
+  return Number.isFinite(n) ? n : NaN; // "1e400" overflows to Infinity
 }
 
 // A CLI tokenId: digits only, so "3.9", "3abc" or "-1" never become a different outcome.
