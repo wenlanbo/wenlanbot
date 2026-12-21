@@ -529,16 +529,19 @@ ethers.AbiCoder.defaultAbiCoder().encode(
 
 **For BUYS, `dataGuess` should be encoded** (as above) to seed Newton's method and save gas. Passing `"0x"` works for some shapes but can revert on large/skewed trades.
 
-### 3.7 Approve USDT (One-Time)
+### 3.7 Approve the Exact USDT Amount
 
 ```javascript
 const usdt = new ethers.Contract(USDT_ADDR, ERC20_ABI, wallet);
+const amountIn = ethers.parseUnits("10", 18); // same input as §3.8
 const allowance = await usdt.allowance(WALLET, ROUTER_ADDR);
-if (allowance === 0n) {
-  const tx = await usdt.approve(ROUTER_ADDR, ethers.MaxUint256);
+if (allowance < amountIn) {
+  const tx = await usdt.approve(ROUTER_ADDR, amountIn);
   await tx.wait();
 }
 ```
+
+Approving only the trade amount limits what a compromised or buggy spender could take.
 
 ### 3.8 Buy Outcome Tokens
 
@@ -552,7 +555,7 @@ The flow:
 4. Call `router.swapSimple(...)`.
 
 ```javascript
-const amountIn = ethers.parseUnits("10", 18); // 10 USDT
+// Reuse amountIn from §3.7 (10 USDT).
 const tokenId = 1; // which outcome to buy
 const slippageBips = 100n; // 1.00% (bips = hundredths of a %)
 
@@ -634,7 +637,7 @@ Selling is also a **single direct `router.swapSimple(...)` call** — no multica
 const otToSell = ethers.parseUnits("100", 18);
 const slippageBips = 100n; // 1%
 
-// --- 1) one-time per-tokenId approval (ERC-6909 signature: approve(spender, id, amount)) ---
+// --- 1) exact per-tokenId approval (ERC-6909 signature: approve(spender, id, amount)) ---
 const marketContract = new ethers.Contract(market, MARKET_ABI, wallet);
 const otAllowance = await marketContract.allowance(
   WALLET,
@@ -645,7 +648,7 @@ if (otAllowance < otToSell) {
   const approveTx = await marketContract.approve(
     ROUTER_ADDR,
     tokenId,
-    ethers.MaxUint256,
+    otToSell,
   );
   await approveTx.wait();
 }
@@ -701,7 +704,7 @@ const amounts = [];
 for (let i = 0; i < user.ots.length; i++) {
   const hold = user.ots[i].otHolding;
   if (hold > 0n) {
-    tokenIds.push(BigInt(i));
+    tokenIds.push(user.ots[i].tokenId);
     amounts.push(hold);
   }
 }
@@ -743,13 +746,15 @@ async function buildClaimCalls(markets) {
   const calls = [];
   for (const market of markets) {
     const u = await lens.getUserState.staticCall(market, WALLET);
-    if (!u.state.isFinalised)
-      throw new Error(`Market not finalised: ${market}`);
+    if (!u.state.isFinalised) {
+      console.log(`${market}: not finalised yet, skipped`);
+      continue;
+    }
     const tokenIds = [],
       amounts = [];
     for (let i = 0; i < u.ots.length; i++) {
       if (u.ots[i].otHolding > 0n) {
-        tokenIds.push(BigInt(i));
+        tokenIds.push(u.ots[i].tokenId);
         amounts.push(u.ots[i].otHolding);
       }
     }
@@ -878,11 +883,18 @@ bun scripts/trade.ts info <market>                         # market details + al
 bun scripts/trade.ts quote <market> <tokenId> [usdt]       # price quote (uses Lens V2)
 bun scripts/trade.ts buy <market> <tokenId> <usdt> [slip%] # buy outcome tokens
 bun scripts/trade.ts sell <market> <tokenId> <amt> [slip%] # sell outcome tokens
+bun scripts/trade.ts sell 0xMARKET_ADDRESS 1 all # sell the largest whole-tick amount held
 bun scripts/trade.ts claim <market> [market2 ...]          # claim per-market (N sequential txs)
 bun scripts/trade.ts bebe-claim <market> [market2 ...]     # batch claim via BEBE/EIP-7702 (1 tx)
 bun scripts/trade.ts undelegate                            # clear EIP-7702 delegation
 bun scripts/trade.ts portfolio <market>                    # show positions (+ claimable)
 ```
+
+Use integer token IDs and positive decimal amounts with up to 18 decimal places.
+Sales round down to 0.01 OT. With `all`, any smaller remainder stays in the wallet.
+Slippage defaults to 1% and accepts 0–99.99 in 0.01 percentage point steps.
+The CLI checks for V2 markets and approves only the trade amount when allowance is insufficient.
+Both claim commands skip unfinished markets and report the totals.
 
 Configure via environment variables: `BSC_PRIVATE_KEY` (required — wallet address is derived), `BSC_RPC` (optional override), `INTEGRATOR_ADDRESS` (optional), `INTEGRATOR_FEE_BPS` (optional, any value > 0 requires `INTEGRATOR_ADDRESS`; 100 bps = 1%).
 
@@ -910,7 +922,7 @@ The Router pulls USDT via your ERC-20 allowance. You do **not** need `multicall`
 
 ### 5. Sell is a single direct `router.swapSimple` call
 
-Plus a one-time per-tokenId ERC-6909 `approve(ROUTER, tokenId, amount)` so the Router can burn your OT.
+Plus an exact per-tokenId ERC-6909 `approve(ROUTER, tokenId, amount)` so the Router can burn your OT.
 
 ### 6. gasLimit should be ~800000
 
@@ -934,7 +946,7 @@ Set `minOutOrMaxIn` in SwapParams to protect against price movement and sandwich
 
 ### 11. Selling needs ERC-6909 `approve`; direct claiming needs nothing
 
-- **Sell:** call `market.approve(ROUTER, tokenId, maxUint256)` once per tokenId — the Router burns OT on your behalf.
+- **Sell:** call `market.approve(ROUTER, tokenId, otToSell)` if allowance is insufficient — the Router burns OT on your behalf.
 - **Direct claim:** `market.claim(receiver, tokenIds[], otToBurn[])` is called **by the owner on their own OTs**.
 - **BEBE batch claim (EIP-7702):** no approvals either
 

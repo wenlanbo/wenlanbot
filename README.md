@@ -72,7 +72,14 @@ bun scripts/trade.ts info 0xMARKET_ADDRESS
 # Trade
 bun scripts/trade.ts buy 0xMARKET_ADDRESS 1 10 [slippage%] # tokenId=1, 10 USDT
 bun scripts/trade.ts sell 0xMARKET_ADDRESS 1 100 [slippage%] # tokenId=1, 100 OT
+bun scripts/trade.ts sell 0xMARKET_ADDRESS 1 all # sell the largest whole-tick amount held
 ```
+
+Use integer token IDs and positive decimal amounts with up to 18 decimal places.
+Sales round down to 0.01 OT. With `all`, any smaller remainder stays in the wallet.
+Slippage defaults to 1% and accepts 0–99.99 in 0.01 percentage point steps.
+The CLI checks for V2 markets and approves only the trade amount when allowance is insufficient.
+Both claim commands skip unfinished markets and report the totals.
 
 `bun run trade <cmd>` shortcuts the same thing via `package.json`.
 

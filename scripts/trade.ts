@@ -9,7 +9,6 @@ import {
   getAddress,
   http,
   isAddress,
-  parseUnits,
   zeroAddress,
   type Address,
   type Hex,
@@ -23,6 +22,11 @@ import {
   marketAbi,
   routerV2Abi,
 } from "../references/abis.ts";
+
+import { decimal, parseTokenId, safeLines, safeText } from "./lib/safe.ts";
+import {
+  approvalAmount, parseAmount, parseSlippage, planClaims, requireV2, sellAmount,
+} from "./lib/trade-core.ts";
 
 // === CONFIG ===
 function required(name: string, value: string | undefined): string {
@@ -38,10 +42,8 @@ const ROUTER: Address = getAddress(
 const LENS: Address = getAddress("0x4AAd5A856941FB64df10362024e3Ece24023d4d1"); // note: lens can be redeployed but the contract itself is immutable, if preferred you can use older versions or deploy one yourself
 const USDT: Address = getAddress("0x55d398326f99059fF775485246999027B3197955");
 const BEBE: Address = getAddress("0x00000000BEBEDB7C30ee418158e26E31a5A8f3E2");
-const MAX_UINT256: bigint = (1n << 256n) - 1n;
 const BEBE_MODE_SINGLE_BATCH: Hex =
   "0x0100000000000000000000000000000000000000000000000000000000000000";
-const TICK_SIZE = 2; // tick size is dependent on the curve itself, but we can assume 2 for now
 
 // === CLIENTS ===
 function loadConfig() {
@@ -113,6 +115,15 @@ function encodeDataGuess(guess: bigint, maxIter: bigint, eps: bigint): Hex {
 }
 
 // === HELPERS ===
+function checkMarket(market: Address) {
+  return requireV2(market, address => publicClient.readContract({
+    address: ROUTER,
+    abi: routerV2Abi,
+    functionName: "isMarketVersion",
+    args: [address],
+  }));
+}
+
 async function readUserStates(markets: readonly Address[], user: Address) {
   if (markets.length === 0) throw new Error("markets must be non-empty");
   const contracts = markets.map(
@@ -131,53 +142,53 @@ async function ensureERC20Approval(
   spender: Address,
   amount: bigint,
 ): Promise<void> {
-  if (amount <= 0n) throw new Error("amount must be > 0");
   const current = await publicClient.readContract({
     address: USDT,
     abi: erc20Abi,
     functionName: "allowance",
     args: [WALLET, spender],
   });
-  if (current < amount) {
-    console.log(`  Approving USDT for ${spender.slice(0, 10)}...`);
+  const approval = approvalAmount(current, amount);
+  if (approval) {
+    console.log(`  Approving ${formatUnits(approval, 18)} USDT for ${spender.slice(0, 10)}...`);
     const hash = await walletClient.writeContract({
       address: USDT,
       abi: erc20Abi,
       functionName: "approve",
-      args: [spender, MAX_UINT256],
+      args: [spender, approval],
       account,
       chain: bsc,
     });
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
-    if (receipt.status !== "success") throw new Error(`tx reverted: ${hash}`);
+    if (receipt.status !== "success") throw new Error(`tx reverted: ${safeText(hash)}`);
     console.log("  Approved!");
   }
 }
 
 async function ensureERC6909Approval(
   market: Address,
-  tokenId: number,
+  tokenId: bigint,
   amount: bigint,
 ): Promise<void> {
-  if (amount <= 0n) throw new Error("amount must be > 0");
   const current = await publicClient.readContract({
     address: market,
     abi: marketAbi,
     functionName: "allowance",
-    args: [WALLET, ROUTER, BigInt(tokenId)],
+    args: [WALLET, ROUTER, tokenId],
   });
-  if (current < amount) {
-    console.log(`  Approving tokenId ${tokenId} for Router...`);
+  const approval = approvalAmount(current, amount);
+  if (approval) {
+    console.log(`  Approving ${formatUnits(approval, 18)} OT for tokenId ${tokenId} for Router...`);
     const hash = await walletClient.writeContract({
       address: market,
       abi: marketAbi,
       functionName: "approve",
-      args: [ROUTER, BigInt(tokenId), MAX_UINT256],
+      args: [ROUTER, tokenId, approval],
       account,
       chain: bsc,
     });
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
-    if (receipt.status !== "success") throw new Error(`tx reverted: ${hash}`);
+    if (receipt.status !== "success") throw new Error(`tx reverted: ${safeText(hash)}`);
     console.log("  Approved!");
   }
 }
@@ -185,15 +196,10 @@ async function ensureERC6909Approval(
 // === SIMULATION via Lens ===
 async function simulateBuy(
   market: Address,
-  tokenId: number,
-  usdtAmount: string,
+  tokenId: bigint,
+  amountWei: bigint,
 ) {
-  const notional = parseFloat(usdtAmount);
-  if (!(notional > 0)) throw new Error("usdtAmount must be > 0");
-  if (!Number.isInteger(tokenId) || tokenId < 0) {
-    throw new Error("tokenId must be non-negative int");
-  }
-  const amountWei = parseUnits(usdtAmount, 18);
+  const notional = decimal(formatUnits(amountWei, 18));
   const dataGuess = encodeDataGuess(0n, 100n, smartEps(notional));
 
   const { result } = await publicClient.simulateContract({
@@ -202,7 +208,7 @@ async function simulateBuy(
     functionName: "simulateMint",
     args: [
       market,
-      BigInt(tokenId),
+      tokenId,
       amountWei,
       true,
       "0x",
@@ -222,13 +228,10 @@ async function simulateBuy(
 
 async function simulateSell(
   market: Address,
-  tokenId: number,
+  tokenId: bigint,
   otAmountWei: bigint,
 ) {
   if (otAmountWei <= 0n) throw new Error("otAmountWei must be > 0");
-  if (!Number.isInteger(tokenId) || tokenId < 0) {
-    throw new Error("tokenId must be non-negative int");
-  }
 
   const { result } = await publicClient.simulateContract({
     address: LENS,
@@ -236,7 +239,7 @@ async function simulateSell(
     functionName: "simulateRedeem",
     args: [
       market,
-      BigInt(tokenId),
+      tokenId,
       otAmountWei,
       true,
       "0x",
@@ -256,51 +259,39 @@ async function simulateSell(
 // === ACTION: BUY ===
 async function buyOutcome(
   marketRaw: string,
-  tokenId: number,
-  usdtAmount: string,
-  slippagePct: number,
+  tokenId: bigint,
+  amountWei: bigint,
+  slippageBips: bigint,
 ): Promise<void> {
   if (!isAddress(marketRaw)) throw new Error("invalid market");
-  if (!Number.isInteger(tokenId) || tokenId < 0) {
-    throw new Error("tokenId must be non-negative int");
-  }
-  if (slippagePct < 0 || slippagePct >= 100)
-    throw new Error("slippage out of range");
   const market = getAddress(marketRaw);
-  const amountWei = parseUnits(usdtAmount, 18);
-  if (amountWei <= 0n) throw new Error("usdtAmount must be > 0");
+  await checkMarket(market);
 
   // Step 1: Simulate to get expected OT out
   console.log("\n  Simulating buy...");
-  const sim = await simulateBuy(market, tokenId, usdtAmount);
+  const sim = await simulateBuy(market, tokenId, amountWei);
   console.log("  Expected OT:", formatUnits(sim.otToUser, 18));
   console.log("  Price before:", formatUnits(sim.priceBefore, 18));
   console.log("  Price after:", formatUnits(sim.priceAfter, 18));
   console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT");
 
-  // Step 2: Ensure USDT approval
-  await ensureERC20Approval(ROUTER, amountWei);
-
-  // Step 3: Build swap with dataGuess (using sim result as offchain hint)
+  // Step 2: Build swap with dataGuess (using sim result as offchain hint)
   const dataGuess = encodeDataGuess(
     sim.otToUser,
     DEFAULT_MAX_ITER,
-    smartEps(parseFloat(usdtAmount)),
+    smartEps(decimal(formatUnits(amountWei, 18))),
   );
 
   // Slippage: minOtOut = expectedOt * (100 - slippage%) / 100
-  const slippageBips = BigInt(Math.floor(slippagePct * 100));
-  if (slippagePct > 0 && slippageBips === 0n) {
-    throw new Error(
-      `slippagePct=${slippagePct} is below 1-bps resolution; use 0 for no protection or >= 0.01`,
-    );
-  }
   const minOtOut = (sim.otToUser * (10000n - slippageBips)) / 10000n;
   if (minOtOut <= 0n) throw new Error("minOtOut computed as zero");
 
+  // Approve only after validating the minimum output.
+  await ensureERC20Approval(ROUTER, amountWei);
+
   console.log(
     "  Slippage:",
-    slippagePct + "%",
+    formatUnits(slippageBips, 2) + "%",
     "| Min OT:",
     formatUnits(minOtOut, 18),
   );
@@ -312,7 +303,7 @@ async function buyOutcome(
     args: [
       market,
       WALLET,
-      BigInt(tokenId),
+      tokenId,
       {
         isMint: true,
         amount: amountWei,
@@ -328,33 +319,25 @@ async function buyOutcome(
     chain: bsc,
   });
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
-  if (receipt.status !== "success") throw new Error(`tx reverted: ${hash}`);
+  if (receipt.status !== "success") throw new Error(`tx reverted: ${safeText(hash)}`);
   console.log(
-    `  TX: ${hash} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
+    `  TX: ${safeText(hash)} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
   );
 }
 
 // === ACTION: SELL ===
 async function sellOutcome(
   marketRaw: string,
-  tokenId: number,
-  otAmount: string,
-  slippagePct: number,
+  tokenId: bigint,
+  otAmount: bigint | "all",
+  slippageBips: bigint,
 ): Promise<void> {
   if (!isAddress(marketRaw)) throw new Error("invalid market");
-  if (!Number.isInteger(tokenId) || tokenId < 0) {
-    throw new Error("tokenId must be non-negative int");
-  }
-  if (slippagePct < 0 || slippagePct >= 100)
-    throw new Error("slippage out of range");
   const market = getAddress(marketRaw);
-  const otAmountTicked = parseFloat(otAmount).toFixed(TICK_SIZE);
-  const otAmountWei = parseUnits(otAmountTicked, 18);
-  if (otAmountWei <= 0n) {
-    throw new Error(
-      `otAmount=${otAmount} rounds to zero at tickSize=${TICK_SIZE}; minimum sellable is 1e-${TICK_SIZE} OT`,
-    );
-  }
+  await checkMarket(market);
+  const [state] = await readUserStates([market], WALLET);
+  const holding = state!.ots.find(ot => ot.tokenId === tokenId)?.otHolding ?? 0n;
+  const otAmountWei = sellAmount(otAmount, holding);
 
   // Step 1: Simulate
   console.log("\n  Simulating sell...");
@@ -364,23 +347,17 @@ async function sellOutcome(
   console.log("  Price after:", formatUnits(sim.priceAfter, 18));
   console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT");
 
-  // Step 2: Ensure ERC6909 approval for this tokenId
-  await ensureERC6909Approval(market, tokenId, otAmountWei);
-
-  // Step 3: Slippage
-  const slippageBips = BigInt(Math.floor(slippagePct * 100));
-  if (slippagePct > 0 && slippageBips === 0n) {
-    throw new Error(
-      `slippagePct=${slippagePct} is below 1-bps resolution; use 0 for no protection or >= 0.01`,
-    );
-  }
+  // Step 2: Slippage
   const minCollateral =
     (sim.collateralToUser * (10000n - slippageBips)) / 10000n;
   if (minCollateral <= 0n) throw new Error("minCollateral computed as zero");
 
+  // Approve only after validating the minimum output.
+  await ensureERC6909Approval(market, tokenId, otAmountWei);
+
   console.log(
     "  Slippage:",
-    slippagePct + "%",
+    formatUnits(slippageBips, 2) + "%",
     "| Min USDT:",
     formatUnits(minCollateral, 18),
   );
@@ -392,7 +369,7 @@ async function sellOutcome(
     args: [
       market,
       WALLET,
-      BigInt(tokenId),
+      tokenId,
       {
         isMint: false,
         amount: otAmountWei,
@@ -408,14 +385,14 @@ async function sellOutcome(
     chain: bsc,
   });
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
-  if (receipt.status !== "success") throw new Error(`tx reverted: ${hash}`);
+  if (receipt.status !== "success") throw new Error(`tx reverted: ${safeText(hash)}`);
   console.log(
-    `  TX: ${hash} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
+    `  TX: ${safeText(hash)} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
   );
 }
 
 // === ACTION: CLAIM ===
-async function claimMarkets(marketAddrs: readonly string[]): Promise<void> {
+async function prepareClaims(marketAddrs: readonly string[]) {
   if (marketAddrs.length === 0) throw new Error("provide at least one market");
   if (marketAddrs.length > 32)
     throw new Error("too many markets in one run (max 32)");
@@ -424,27 +401,25 @@ async function claimMarkets(marketAddrs: readonly string[]): Promise<void> {
   }
   const markets = marketAddrs.map((a) => getAddress(a));
 
+  await Promise.all(markets.map(checkMarket));
   const states = await readUserStates(markets, WALLET);
+  const plan = planClaims(markets.map((market, i) => ({
+    market,
+    isFinalised: states[i]!.state.isFinalised,
+    ots: states[i]!.ots,
+  })));
+  for (const market of plan.skipped)
+    console.log(`${market}: not finalised yet, skipped`);
+  return plan;
+}
 
-  let claimed = 0;
-  for (let i = 0; i < markets.length; i++) {
-    const market = markets[i]!;
-    const s = states[i]!;
-    if (!s.state.isFinalised)
-      throw new Error(`market not finalised: ${market}`);
+function printSummary(plan: ReturnType<typeof planClaims>) {
+  console.log(`claimed ${plan.claims.length}, skipped ${plan.skipped.length}, nothing to claim ${plan.empty}`);
+}
 
-    const tokenIds: bigint[] = [];
-    const amounts: bigint[] = [];
-    for (const ot of s.ots) {
-      if (ot.otHolding > 0n) {
-        tokenIds.push(ot.tokenId);
-        amounts.push(ot.otHolding);
-      }
-    }
-    if (tokenIds.length === 0) {
-      continue;
-    }
-
+async function claimMarkets(marketAddrs: readonly string[]): Promise<void> {
+  const plan = await prepareClaims(marketAddrs);
+  for (const { market, tokenIds, amounts } of plan.claims) {
     console.log(
       `\n  Market ${market.slice(0, 10)} claiming ${tokenIds.length} tokenId(s)...`,
     );
@@ -457,49 +432,22 @@ async function claimMarkets(marketAddrs: readonly string[]): Promise<void> {
       chain: bsc,
     });
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
-    if (receipt.status !== "success") throw new Error(`tx reverted: ${hash}`);
+    if (receipt.status !== "success") throw new Error(`tx reverted: ${safeText(hash)}`);
     console.log(
-      `    TX: ${hash} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
+      `    TX: ${safeText(hash)} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
     );
-    claimed++;
   }
-  console.log(`\n  Claimed across ${claimed} market(s).`);
+  printSummary(plan);
 }
 
 // === ACTION: CLAIM (VIA BEBE) ===
 async function bebeClaimMarkets(marketAddrs: readonly string[]): Promise<void> {
-  if (marketAddrs.length === 0) throw new Error("provide at least one market");
-  if (marketAddrs.length > 32)
-    throw new Error("too many markets in one run (max 32)");
-  for (const raw of marketAddrs) {
-    if (!isAddress(raw)) throw new Error(`invalid market address: ${raw}`);
-  }
-  const markets = marketAddrs.map((a) => getAddress(a));
-
-  const states = await readUserStates(markets, WALLET);
-
+  const plan = await prepareClaims(marketAddrs);
   type BebeCall = { to: Address; value: bigint; data: Hex };
   const calls: BebeCall[] = [];
   let totalTokens = 0;
 
-  for (let i = 0; i < markets.length; i++) {
-    const market = markets[i]!;
-    const s = states[i]!;
-    if (!s.state.isFinalised)
-      throw new Error(`market not finalised: ${market}`);
-
-    const tokenIds: bigint[] = [];
-    const amounts: bigint[] = [];
-    for (const ot of s.ots) {
-      if (ot.otHolding > 0n) {
-        tokenIds.push(ot.tokenId);
-        amounts.push(ot.otHolding);
-      }
-    }
-    if (tokenIds.length === 0) {
-      continue;
-    }
-
+  for (const { market, tokenIds, amounts } of plan.claims) {
     calls.push({
       to: market,
       value: 0n,
@@ -516,7 +464,7 @@ async function bebeClaimMarkets(marketAddrs: readonly string[]): Promise<void> {
   }
 
   if (calls.length === 0) {
-    console.log("  No claimable positions; nothing to do.");
+    printSummary(plan);
     return;
   }
 
@@ -555,10 +503,11 @@ async function bebeClaimMarkets(marketAddrs: readonly string[]): Promise<void> {
     data: bebeCalldata,
   });
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
-  if (receipt.status !== "success") throw new Error(`tx reverted: ${hash}`);
+  if (receipt.status !== "success") throw new Error(`tx reverted: ${safeText(hash)}`);
   console.log(
-    `  TX: ${hash} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
+    `  TX: ${safeText(hash)} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
   );
+  printSummary(plan);
   console.log("  EOA remains delegated to BEBE. Run `undelegate` when done.");
 }
 
@@ -573,7 +522,7 @@ async function undelegateSelf(): Promise<void> {
   }
   if (code.toLowerCase().startsWith("0xef0100")) {
     const delegate = getAddress(`0x${code.slice(8, 48)}`);
-    console.log(`  Current delegate: ${delegate}`);
+    console.log(`  Current delegate: ${safeText(delegate)}`);
   } else {
     console.log(
       "  Warning: wallet has non-7702 code; proceeding with undelegate anyway.",
@@ -590,9 +539,9 @@ async function undelegateSelf(): Promise<void> {
     data: "0x",
   });
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
-  if (receipt.status !== "success") throw new Error(`tx reverted: ${hash}`);
+  if (receipt.status !== "success") throw new Error(`tx reverted: ${safeText(hash)}`);
   console.log(
-    `  TX: ${hash} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
+    `  TX: ${safeText(hash)} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
   );
   console.log("  Delegation cleared.");
 }
@@ -601,6 +550,7 @@ async function undelegateSelf(): Promise<void> {
 async function showInfo(marketRaw: string): Promise<void> {
   if (!isAddress(marketRaw)) throw new Error("invalid market");
   const market = getAddress(marketRaw);
+  await checkMarket(market);
 
   const registryRaw = await publicClient.readContract({
     address: market,
@@ -659,7 +609,7 @@ async function showInfo(marketRaw: string): Promise<void> {
   for (let i = 0; i < numOutcomes; i++) {
     const ot = snap.ots[i];
     if (ot === undefined) continue;
-    const name = names[i] ?? `Token ${ot.tokenId}`;
+    const name = safeText(names[i]) || `Token ${ot.tokenId}`;
     console.log(`  [tokenId=${ot.tokenId}] ${name}`);
     console.log(
       `      Price: ${formatUnits(ot.price, 18)} USDT | Supply: ${formatUnits(ot.supply, 18)} OT | Payout/OT: ${formatUnits(ot.payoutPerOt, 18)}`,
@@ -670,19 +620,17 @@ async function showInfo(marketRaw: string): Promise<void> {
 // === ACTION: QUOTE ===
 async function showQuote(
   marketRaw: string,
-  tokenId: number,
-  usdtAmount: string | undefined,
+  tokenId: bigint,
+  amountWei: bigint | undefined,
 ): Promise<void> {
   if (!isAddress(marketRaw)) throw new Error("invalid market");
-  if (!Number.isInteger(tokenId) || tokenId < 0) {
-    throw new Error("tokenId must be non-negative int");
-  }
   const market = getAddress(marketRaw);
+  await checkMarket(market);
 
-  if (usdtAmount) {
-    const sim = await simulateBuy(market, tokenId, usdtAmount);
+  if (amountWei !== undefined) {
+    const sim = await simulateBuy(market, tokenId, amountWei);
     console.log("Current price:", formatUnits(sim.priceBefore, 18), "USDT");
-    console.log(`\nBuy quote for ${usdtAmount} USDT:`);
+    console.log(`\nBuy quote for ${formatUnits(amountWei, 18)} USDT:`);
     console.log("  OT you'd get:", formatUnits(sim.otToUser, 18));
     console.log("  Actual cost:", formatUnits(sim.costFromUser, 18), "USDT");
     console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT");
@@ -700,7 +648,7 @@ async function showQuote(
     address: LENS,
     abi: lensV2Abi,
     functionName: "snapshotOt",
-    args: [market, BigInt(tokenId)],
+    args: [market, tokenId],
   });
   console.log("Current price:", formatUnits(ot.price, 18), "USDT");
 }
@@ -709,6 +657,7 @@ async function showQuote(
 async function showPortfolio(marketRaw: string): Promise<void> {
   if (!isAddress(marketRaw)) throw new Error("invalid market");
   const market = getAddress(marketRaw);
+  await checkMarket(market);
   const states = await readUserStates([market], WALLET);
   const snap = states[0]!;
 
@@ -718,8 +667,8 @@ async function showPortfolio(marketRaw: string): Promise<void> {
   let totalValue = 0;
   for (const ot of snap.ots) {
     if (ot.otHolding > 0n) {
-      const balFmt = parseFloat(formatUnits(ot.otHolding, 18));
-      const priceFmt = parseFloat(formatUnits(ot.price, 18));
+      const balFmt = decimal(formatUnits(ot.otHolding, 18));
+      const priceFmt = decimal(formatUnits(ot.price, 18));
       const value = balFmt * priceFmt;
       totalValue += value;
       console.log(
@@ -765,13 +714,13 @@ async function showStatus(): Promise<void> {
   console.log("  USDT:", formatUnits(usdt, 18));
   console.log(
     "  USDT allowance for Router:",
-    allowance > 0n ? "unlimited" : "none",
+    formatUnits(allowance, 18), "USDT",
   );
   // EIP-7702 delegation marker: 0xef0100 || 20-byte delegate address.
   if (code && code !== "0x" && code.toLowerCase().startsWith("0xef0100")) {
     const delegate = getAddress(`0x${code.slice(8, 48)}`);
     console.log(
-      `  EIP-7702 delegation: ${delegate}${
+      `  EIP-7702 delegation: ${safeText(delegate)}${
         delegate.toLowerCase() === BEBE.toLowerCase() ? " (BEBE)" : ""
       } — run \`undelegate\` to clear`,
     );
@@ -781,6 +730,8 @@ async function showStatus(): Promise<void> {
 // === CLI ===
 function usage(): void {
   console.log("42.space Trading CLI v3.1 (bun + viem + ts)\n");
+  console.log("Amounts are positive decimals (up to 18 places). Slippage defaults to 1% (0–99.99%, step 0.01%).");
+  console.log("Claims skip unfinished markets. New approvals cover only the trade amount.");
   console.log("Usage:");
   console.log(
     "  bun trade.ts                                       wallet status",
@@ -795,7 +746,7 @@ function usage(): void {
     "  bun trade.ts buy <market> <tokenId> <usdt> [slip%] buy outcome tokens",
   );
   console.log(
-    "  bun trade.ts sell <market> <tokenId> <amt> [slip%] sell outcome tokens",
+    "  bun trade.ts sell <market> <tokenId> <amt|all> [slip%] sell OT rounded down to 0.01",
   );
   console.log(
     "  bun trade.ts claim <market> [market2 ...]          claim (direct market.claim, N sequential txs)",
@@ -830,22 +781,22 @@ const DISPATCH: Record<string, Action> = {
   quote: async (argv) =>
     showQuote(
       req(argv, 3, "market"),
-      parseInt(req(argv, 4, "tokenId"), 10),
-      argv[5],
+      parseTokenId(argv[4]),
+      argv[5] === undefined ? undefined : parseAmount(argv[5]),
     ),
   buy: async (argv) =>
     buyOutcome(
       req(argv, 3, "market"),
-      parseInt(req(argv, 4, "tokenId"), 10),
-      req(argv, 5, "usdt"),
-      argv[6] !== undefined ? parseFloat(argv[6]) : 1,
+      parseTokenId(argv[4]),
+      parseAmount(req(argv, 5, "usdt")),
+      parseSlippage(argv[6]),
     ),
   sell: async (argv) =>
     sellOutcome(
       req(argv, 3, "market"),
-      parseInt(req(argv, 4, "tokenId"), 10),
-      req(argv, 5, "amount"),
-      argv[6] !== undefined ? parseFloat(argv[6]) : 1,
+      parseTokenId(argv[4]),
+      argv[5] === "all" ? "all" : parseAmount(req(argv, 5, "amount")),
+      parseSlippage(argv[6]),
     ),
   claim: async (argv) => claimMarkets(argv.slice(3)),
   "bebe-claim": async (argv) => bebeClaimMarkets(argv.slice(3)),
@@ -881,7 +832,7 @@ main().catch((e: unknown) => {
     message?: string;
     cause?: { message?: string };
   };
-  console.error("ERROR:", err.shortMessage ?? err.message ?? String(e));
-  if (err.cause?.message) console.error("Cause:", err.cause.message);
+  console.error("ERROR:", safeLines(err.shortMessage ?? err.message ?? String(e)));
+  if (err.cause?.message) console.error("Cause:", safeLines(err.cause.message));
   process.exit(1);
 });
