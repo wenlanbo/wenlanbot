@@ -1,5 +1,8 @@
 #!/usr/bin/env bun
 import {
+  decodeFunctionResult,
+  numberToHex,
+  parseUnits,
   createPublicClient,
   createWalletClient,
   encodeAbiParameters,
@@ -27,9 +30,14 @@ import { decimal, parseTokenId, safeLines, safeText } from "./lib/safe.ts";
 import {
   approvalAmount, minimumOut, parseAmount, parseSlippage, planClaims, requireV2, sellAmount,
 } from "./lib/trade-core.ts";
-import { discoverClaims, markets, positions } from "./market-commands.ts";
+import { discoverClaims, fetchJson, markets, positions } from "./market-commands.ts";
 import { positionLines } from "./lib/api.ts";
 import { buyCalldata, parsePicks } from "./lib/multi-buy.ts";
+import { acceptTerms, needsTerms, readTerms, termsAccepted, TERMS_NOTICE, TERMS_REFUSAL, TERMS_URL } from "./lib/terms.ts";
+import {
+  EXIT_COST_WARN_BPS, exitCostBps, exitCostGate, exitPercent, parseRoundTrip, roundTripRequest, sellExitCostBps,
+} from "./lib/exit-cost.ts";
+import { blitz, BLITZ_USAGE, type BlitzDeps, type Round } from "./blitz-commands.ts";
 
 // === CONFIG ===
 function required(name: string, value: string | undefined): string {
@@ -96,6 +104,7 @@ let publicClient!: GlobalConfig["publicClient"];
 let walletClient!: GlobalConfig["walletClient"];
 let integratorAddress!: GlobalConfig["integratorAddress"];
 let integratorFeeBps!: GlobalConfig["integratorFeeBps"];
+let acceptExitCost = false;
 
 // === GUESS ENCODING (mirrors 42 frontend) ===
 const DEFAULT_MAX_ITER = 50n;
@@ -260,71 +269,16 @@ async function simulateSell(
 }
 
 // === ACTION: BUY ===
-async function buyOutcome(
-  marketRaw: string,
-  tokenId: bigint,
-  amountWei: bigint,
-  slippageBips: bigint,
-): Promise<void> {
-  if (!isAddress(marketRaw)) throw new Error("invalid market");
-  const market = getAddress(marketRaw);
-  await checkMarket(market);
-
-  // Step 1: Simulate to get expected OT out
-  console.log("\n  Simulating buy...");
-  const sim = await simulateBuy(market, tokenId, amountWei);
-  console.log("  Expected OT:", formatUnits(sim.otToUser, 18));
-  console.log("  Price before:", formatUnits(sim.priceBefore, 18));
-  console.log("  Price after:", formatUnits(sim.priceAfter, 18));
-  console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT");
-
-  // Step 2: Build swap with dataGuess (using sim result as offchain hint)
-  const dataGuess = encodeDataGuess(
-    sim.otToUser,
-    DEFAULT_MAX_ITER,
-    smartEps(decimal(formatUnits(amountWei, 18))),
-  );
-
-  // Slippage: minOtOut = expectedOt * (100 - slippage%) / 100
-  const minOtOut = minimumOut(sim.otToUser, slippageBips);
-
-  // Approve only after validating the minimum output.
-  await ensureERC20Approval(ROUTER, amountWei);
-
-  console.log(
-    "  Slippage:",
-    formatUnits(slippageBips, 2) + "%",
-    "| Min OT:",
-    formatUnits(minOtOut, 18),
-  );
-  console.log("  Executing...");
-  const hash = await walletClient.writeContract({
-    address: ROUTER,
-    abi: routerV2Abi,
-    functionName: "swap",
-    args: [
-      market,
-      WALLET,
-      tokenId,
-      {
-        isMint: true,
-        amount: amountWei,
-        isExactIn: true,
-        minOutOrMaxIn: minOtOut,
-      },
-      "0x",
-      dataGuess,
-      integratorAddress,
-      integratorFeeBps,
-    ],
-    account,
-    chain: bsc,
-  });
-  const receipt = await publicClient.waitForTransactionReceipt({ hash });
-  if (receipt.status !== "success") throw new Error(`tx reverted: ${safeText(hash)}`);
-  console.log(
-    `  TX: ${safeText(hash)} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`,
-  );
+// What the buy returns if sold straight back, from one eth_simulateV1 of approve + buy + sell from this wallet.
+async function roundTripExitCost(market: Address, cost: bigint, data: Hex, quotes: { tokenId: bigint; otOut: bigint }[]) {
+  try {
+    const request = roundTripRequest(market, WALLET, cost, data, quotes, integratorAddress, integratorFeeBps);
+    const result = await publicClient.request(request as never);
+    const trip = parseRoundTrip(result as never, WALLET);
+    return trip ? { bps: exitCostBps(trip.cost, trip.back), back: trip.back } : null;
+  } catch {
+    return null;
+  }
 }
 
 // === ACTION: SELL ===
@@ -348,6 +302,10 @@ async function sellOutcome(
   console.log("  Price before:", formatUnits(sim.priceBefore, 18));
   console.log("  Price after:", formatUnits(sim.priceAfter, 18));
   console.log("  Fee:", formatUnits(sim.feeToTreasury, 18), "USDT");
+  const bps = sellExitCostBps(otAmountWei, sim.priceBefore, sim.collateralToUser);
+  console.log(`  Exit cost: ${bps === null ? "unknown" : exitPercent(bps)} of the position's value at the current price (fees, redeem tax and price impact)`);
+  const refusal = exitCostGate(bps, acceptExitCost, "sell");
+  if (refusal) throw new Error(refusal);
 
   // Step 2: Slippage
   const minCollateral = minimumOut(sim.collateralToUser, slippageBips);
@@ -767,32 +725,145 @@ async function buyCommand(argv: readonly string[]) {
   const market = getAddress(raw);
   const { total, picks } = parsePicks(req(argv, 4, "tokenId"), req(argv, 5, "usdt"));
   const slippageBips = parseSlippage(argv[6]);
-  if (picks.length === 1) return buyOutcome(market, picks[0]!.tokenId, total, slippageBips);
-
   await checkMarket(market);
+
+  console.log("\n  Simulating buy...");
   const legs = [];
   for (const pick of picks) {
     const sim = await simulateBuy(market, pick.tokenId, pick.amount);
+    if (sim.otToUser <= 0n) throw new Error(`quote returned zero outcome tokens for tokenId ${pick.tokenId}`);
     const minOut = minimumOut(sim.otToUser, slippageBips);
     const dataGuess = encodeDataGuess(sim.otToUser, DEFAULT_MAX_ITER, smartEps(decimal(formatUnits(pick.amount, 18))));
-    legs.push({ ...pick, minOut, dataGuess });
+    legs.push({ ...pick, minOut, dataGuess, otOut: sim.otToUser });
     console.log(`  tokenId ${pick.tokenId}: ${formatUnits(pick.amount, 18)} USDT -> ${formatUnits(sim.otToUser, 18)} OT (min ${formatUnits(minOut, 18)})`);
+    console.log(`    price ${formatUnits(sim.priceBefore, 18)} -> ${formatUnits(sim.priceAfter, 18)} | fee ${formatUnits(sim.feeToTreasury, 18)} USDT (taken out of the stake)`);
   }
   console.log(`  Total: ${formatUnits(total, 18)} USDT | Slippage: ${formatUnits(slippageBips, 2)}%`);
-  const data = buyCalldata(market, WALLET, legs, integratorAddress, integratorFeeBps);
+  const single = legs.length === 1 ? legs[0]! : undefined;
+  const data = single
+    ? encodeFunctionData({ abi: routerV2Abi, functionName: "swap", args: [market, WALLET, single.tokenId,
+        { isMint: true, amount: single.amount, isExactIn: true, minOutOrMaxIn: single.minOut }, "0x", single.dataGuess,
+        integratorAddress, integratorFeeBps] })
+    : buyCalldata(market, WALLET, legs, integratorAddress, integratorFeeBps);
+
+  const trip = await roundTripExitCost(market, total, data, legs.map(l => ({ tokenId: l.tokenId, otOut: l.otOut })));
+  console.log(`  Sell straight back: ${trip ? `${formatUnits(trip.back, 18)} USDT (${exitPercent(trip.bps!)} exit cost; both fees and the redeem tax)` : "unknown"}`);
+  if (trip && trip.bps! >= EXIT_COST_WARN_BPS)
+    console.log(`  WARNING: selling this before the market resolves would lose ${exitPercent(trip.bps!)}. Late in a market the redeem tax rises steeply.`);
+  const refusal = exitCostGate(trip?.bps ?? null, acceptExitCost, "buy");
+  if (refusal) throw new Error(refusal);
+
+  // Approve only after validating the minimum output and the exit cost.
   await ensureERC20Approval(ROUTER, total);
-  console.log("  Executing one Router multicall...");
+  console.log(single ? "  Executing..." : "  Executing one Router multicall...");
   const hash = await walletClient.sendTransaction({ account, chain: bsc, to: ROUTER, data });
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") throw new Error(`tx reverted: ${safeText(hash)}`);
   console.log(`  TX: ${safeText(hash)} | block ${receipt.blockNumber} | gas ${receipt.gasUsed}`);
 }
 
+// === ACTION: BLITZ ===
+function blitzDeps(): BlitzDeps {
+  const routerCall = (data: Hex) => ({ from: WALLET, to: ROUTER, data });
+  return {
+    now: () => Date.now(),
+    sleep: ms => new Promise(r => setTimeout(r, ms)),
+    log: line => console.log(safeLines(line)),
+    async upcomingRounds() {
+      const res = await fetchJson("/token-races?limit=100") as { data?: unknown };
+      if (!Array.isArray(res?.data)) throw new Error("42 API returned no rounds");
+      const now = Date.now() / 1000;
+      return (res.data as Round[]).filter(r => r.tradingStart > now).sort((a, b) => a.tradingStart - b.tradingStart);
+    },
+    async marketOutcomes(market) {
+      const m = await fetchJson(`/markets/${market}`) as { outcomes?: { tokenId: unknown; name: unknown }[] };
+      return { outcomes: (m?.outcomes ?? []).map(o => ({ tokenId: String(o.tokenId), name: String(o.name) })) };
+    },
+    async priceSchedule(market, token, round) {
+      const data = encodeFunctionData({ abi: lensV2Abi, functionName: "simulateMint",
+        args: [market, token, parseUnits("1", 18), true, "0x", "0x", 0n] });
+      const probe = async (t: number) => {
+        const result = await publicClient.request({ method: "eth_call",
+          params: [{ to: LENS, data }, "latest", {}, { time: numberToHex(t) }] } as never) as Hex;
+        const [pre] = decodeFunctionResult({ abi: lensV2Abi, functionName: "simulateMint", data: result });
+        return { t, price: pre.price };
+      };
+      const probes = [await probe(round.tradingStart - 1)];
+      for (let t = round.tradingStart; t <= round.tradingEnd; t += 4) {
+        const batch = Array.from({ length: Math.min(4, round.tradingEnd - t + 1) }, (_, i) =>
+          probe(t + i === round.tradingEnd ? round.raceEnd - 1 : t + i));
+        for (const result of await Promise.allSettled(batch)) {
+          if (result.status === "rejected") throw result.reason;
+          probes.push(result.value);
+        }
+      }
+      return probes;
+    },
+    readVersion: market => publicClient.readContract({ address: ROUTER, abi: routerV2Abi, functionName: "isMarketVersion", args: [market] }),
+    usdtAllowance: () => publicClient.readContract({ address: USDT, abi: erc20Abi, functionName: "allowance", args: [WALLET, ROUTER] }),
+    usdtBalance: () => publicClient.readContract({ address: USDT, abi: erc20Abi, functionName: "balanceOf", args: [WALLET] }),
+    async quoteMint(market, token, stake) {
+      const sim = await simulateBuy(market, token, stake);
+      const dataGuess = encodeDataGuess(sim.otToUser, DEFAULT_MAX_ITER, smartEps(decimal(formatUnits(stake, 18))));
+      return { otOut: sim.otToUser, fee: sim.feeToTreasury, dataGuess };
+    },
+    mintCalldata: (market, legs) => buyCalldata(market, WALLET,
+      legs.map(l => ({ tokenId: l.token, amount: l.stake, minOut: l.minOut, dataGuess: l.dataGuess })), integratorAddress, integratorFeeBps),
+    approve: amount => ensureERC20Approval(ROUTER, amount),
+    async mintGasAt(data, time) {
+      const result = await publicClient.request({ method: "eth_simulateV1", params: [{ validation: false,
+        blockStateCalls: [{ blockOverrides: { time: numberToHex(time) }, calls: [routerCall(data)] }] }, "latest"] } as never) as
+        { calls: { status: string; gasUsed: Hex; error?: { message?: string } }[] }[];
+      const call = result?.[0]?.calls?.[0];
+      if (!call || call.status !== "0x1") throw new Error(call?.error?.message ?? "simulation failed");
+      return BigInt(call.gasUsed);
+    },
+    async signMint(data, gas) {
+      const [nonce, gasPrice] = await Promise.all([
+        publicClient.getTransactionCount({ address: WALLET, blockTag: "pending" }), publicClient.getGasPrice()]);
+      return walletClient.signTransaction({ account, chain: bsc, to: ROUTER, data, gas, gasPrice, nonce, value: 0n, type: "legacy" });
+    },
+    mintOpen: data => publicClient.call({ account: WALLET, to: ROUTER, data }).then(() => true, () => false),
+    sendRaw: raw => publicClient.sendRawTransaction({ serializedTransaction: raw }),
+    receipt: hash => publicClient.waitForTransactionReceipt({ hash, timeout: 120_000 }).then(r => r.status),
+    holding: (market, token) => publicClient.readContract({ address: market, abi: marketAbi, functionName: "balanceOf", args: [WALLET, token] }),
+    isFinalised: market => publicClient.readContract({ address: market, abi: marketAbi, functionName: "readState" }).then(s => s.isFinalised),
+    simulateClaim: (market, tokens, amounts) => publicClient.simulateContract({ account, address: market, abi: marketAbi,
+      functionName: "claim", args: [WALLET, tokens, amounts] }).then(r => r.result),
+    claim: (market, tokens, amounts) => walletClient.writeContract({ account, chain: bsc, address: market, abi: marketAbi,
+      functionName: "claim", args: [WALLET, tokens, amounts] }),
+    onInterrupt(handler) {
+      process.on("SIGINT", handler);
+      return () => { process.off("SIGINT", handler); };
+    },
+  };
+}
+
+// === ACTION: TERMS ===
+async function termsCommand(argv: readonly string[]) {
+  const args = argv.slice(3);
+  if (args.length === 1 && args[0] === "accept") {
+    const key = process.env.BSC_PRIVATE_KEY;
+    const wallet = key && /^0x[0-9a-fA-F]{64}$/.test(key) ? privateKeyToAccount(key as Hex).address : null;
+    const record = acceptTerms(wallet);
+    console.log(`Accepted 42.space's Terms of Use at ${record.acceptedAt} (${TERMS_URL})`);
+    return;
+  }
+  if (args.length) throw new Error("usage: terms [accept]");
+  const record = readTerms();
+  console.log(`42.space's Terms of Use: ${TERMS_URL}`);
+  console.log(record ? `Accepted at ${record.acceptedAt ?? "unknown time"}` : "Not accepted");
+  console.log(TERMS_NOTICE);
+}
+
 function usage(): void {
-  console.log("42.space Trading CLI v3.1 (bun + viem + ts)\n");
+  console.log("42.space Trading CLI v3.2 (bun + viem + ts)");
+  console.log(TERMS_NOTICE + "\n");
   console.log("Amounts are positive decimals (up to 18 places). Slippage defaults to 1% (0–99.99%, step 0.01%).");
   console.log("Claims skip unfinished markets. New approvals cover only the trade amount.");
+  console.log("Buys and sells refuse when selling early would lose 10% or more (or the cost is unknown) unless --accept-exit-cost is given.");
   console.log("Usage:");
+  console.log("  bun trade.ts terms [accept]                        show or record the user's agreement to 42.space's Terms of Use");
   console.log("  bun trade.ts markets [--status live|ended|finalised] [--category <slug>] [--search <words>] [--limit 1..50]");
   console.log("  bun trade.ts positions                             open and claimable positions");
   console.log("  bun trade.ts claim all                             claim discovered markets sequentially");
@@ -823,6 +894,7 @@ function usage(): void {
   console.log(
     "  bun trade.ts portfolio <market>                    show positions",
   );
+  console.log("  bun trade.ts " + BLITZ_USAGE.replace(/\n/g, "\n               ").replace("usage: ", ""));
   console.log(
     "\nEnvironment: BSC_PRIVATE_KEY (optional for markets and help, positions can use BSC_WALLET_ADDRESS), BSC_RPC (optional), INTEGRATOR_ADDRESS (optional), INTEGRATOR_FEE_BPS (optional; > 0 requires INTEGRATOR_ADDRESS)",
   );
@@ -861,6 +933,8 @@ const DISPATCH: Record<string, Action> = {
   "bebe-claim": async (argv) => bebeClaimMarkets(argv.slice(3)),
   undelegate: async () => undelegateSelf(),
   portfolio: async (argv) => showPortfolio(req(argv, 3, "market")),
+  terms: termsCommand,
+  blitz: async (argv) => blitz(argv.slice(3), blitzDeps()),
 };
 
 async function main(): Promise<void> {
@@ -874,7 +948,17 @@ async function main(): Promise<void> {
     usage();
     process.exit(1);
   }
-  if (fn === listMarkets || fn === listPositions) return fn(process.argv);
+  // Flags shared by buy and sell; stripped so positional arguments keep their places.
+  const argv = process.argv.filter(a => a !== "--accept-exit-cost");
+  acceptExitCost = argv.length !== process.argv.length;
+  if (acceptExitCost && action !== "buy" && action !== "sell") throw new Error("--accept-exit-cost applies only to buy and sell");
+  if (needsTerms(action, argv.slice(3)) && !termsAccepted()) throw new Error(TERMS_REFUSAL);
+  if (fn === listMarkets || fn === listPositions || fn === termsCommand) return fn(argv);
+  if (action === "blitz" && argv[3] === "rounds") {
+    // Listing rounds needs only the public RPC, not a key.
+    publicClient = createPublicClient({ chain: bsc, transport: http(process.env.BSC_RPC ?? "https://bsc-dataseed.bnbchain.org") });
+    return blitz(argv.slice(3), blitzDeps());
+  }
   ({
     account,
     WALLET,
@@ -883,7 +967,7 @@ async function main(): Promise<void> {
     integratorAddress,
     integratorFeeBps,
   } = loadConfig());
-  await fn(process.argv);
+  await fn(argv);
 }
 
 main().catch((e: unknown) => {

@@ -11,15 +11,23 @@ A complete, agent-agnostic guide for AI agents to trade prediction markets on [4
 ## Using a Binance Agentic Wallet?
 
 The keyless Binance Agentic Wallet (`baw` CLI) has its own skill, reviewed for Binance's skills hub:
-[wenlanbo/42space-binance-skill](https://github.com/wenlanbo/42space-binance-skill). It previews every
+[fortytwo-protocol/42-skill](https://github.com/fortytwo-protocol/42-skill). It previews every
 transaction through Binance before it executes. This repo is the general toolkit for a wallet you hold the
 key to (`scripts/trade.ts`), plus `scripts/monitor.js`.
 
 ### Before your first trade: price curve and slippage
 
 - **Prices move with every trade.** Each outcome is priced by a bonding curve: buying pushes its price up, selling pushes it down. Price is **not** probability.
-- **Slippage is your safety floor.** Every trade carries a minimum amount out (default 5%, 10% for Blitz). If the price moves further before your tx is mined, it reverts instead of filling at a worse price.
-- **Selling early costs more than the fee.** Sells before resolution pay a dynamic *redeem tax*. In our test, buying for 1 USDT and selling straight back returned 0.76 USDT (−24%). Buy what you're willing to hold until resolution.
+- **Slippage is your safety floor.** Every trade carries a minimum amount out (default 1%, 10% for Blitz). If the price moves further before your tx is mined, it reverts instead of filling at a worse price.
+- **Selling early costs more than the fee.** Sells before resolution pay a *redeem tax* that is small for most of a market's life and rises steeply late in it (the "kink"). In our tests a buy sold straight back cost about 2% before the kink and about 52% after it. Every `buy` prints what selling straight back would return, and `buy`/`sell` refuse at a 10% or higher exit cost unless you add `--accept-exit-cost`. Buy what you're willing to hold until resolution.
+
+### Terms of Use
+
+Trading on 42.space is subject to its [Terms of Use](https://docs.42.space/legal/terms-of-use). Using this
+toolkit or its code to trade on or interact with 42.space, with or without an agent, means you accept them.
+`bun scripts/trade.ts terms accept` records your agreement on this machine (in
+`~/.local/state/42space-toolkit/`, mode 0700); until then `buy`, `sell`, `claim`, `bebe-claim` and
+`blitz --yes` refuse.
 
 ## Prerequisites
 
@@ -80,7 +88,15 @@ bun scripts/trade.ts buy 0xMARKET_ADDRESS 1,4 10          # 5 USDT each
 bun scripts/trade.ts buy 0xMARKET_ADDRESS 1:7,4:3 10      # 7 and 3 USDT
 bun scripts/trade.ts sell 0xMARKET_ADDRESS 1 100 [slippage%] # tokenId=1, 100 OT
 bun scripts/trade.ts sell 0xMARKET_ADDRESS 1 all # sell the largest whole-tick amount held
+
+# Blitz (Token Race)
+bun scripts/trade.ts blitz rounds                          # upcoming rounds and their price clocks (no key)
+bun scripts/trade.ts blitz 1,4 0.5 --quote                # 0.5 USDT on each pick; prints the exact --yes command
+bun scripts/trade.ts blitz 1:0.5,4:0.5 1 --round <id> --market <address> --yes   # enter, then claim if it wins
 ```
+
+`blitz --yes` sends without asking: it signs the mint ahead of time, broadcasts it as soon as the chain opens
+the round at the base price, then waits for settlement and claims. See `SKILL.md` §1b.
 
 Use integer token IDs and positive decimal amounts with up to 18 decimal places.
 Sales round down to 0.01 OT. With `all`, any smaller remainder stays in the wallet.
@@ -122,13 +138,13 @@ Read `SKILL.md` — it contains everything needed to:
 2. Execute trades on-chain (buy, sell, claim)
 3. Optionally use 0x for token swaps and Privy for managed wallets
 
-If the user's wallet is a Binance Agentic Wallet, use [wenlanbo/42space-binance-skill](https://github.com/wenlanbo/42space-binance-skill) instead.
+If the user's wallet is a Binance Agentic Wallet, use [fortytwo-protocol/42-skill](https://github.com/fortytwo-protocol/42-skill) instead.
 
 ## Disclaimer
 
 Not investment, financial, legal or tax advice. Prediction markets carry a substantial risk of loss, and
 on-chain transactions are final. 42.space's [Terms of Use](https://docs.42.space/legal/terms-of-use) apply to
-every trade, including its list of restricted countries. This software is provided as is, without warranty
+every trade; using this toolkit or its code means accepting them. This software is provided as is, without warranty
 (see `LICENSE`). Only trade what you can afford to lose.
 
 ## License
