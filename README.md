@@ -41,7 +41,7 @@ Copy the example env and fill in your key:
 
 ```bash
 cp .env.example .env
-# edit .env — BSC_PRIVATE_KEY is required
+# edit .env — set BSC_PRIVATE_KEY for trading
 ```
 
 > For running `scripts/trade.ts` / `scripts/monitor.js` under Node, pass the flag: `node --env-file=.env scripts/trade.ts status`.
@@ -50,11 +50,11 @@ cp .env.example .env
 
 | Variable | Required | Notes |
 |---|---|---|
-| `BSC_PRIVATE_KEY` | yes | `0x` + 64 hex. Wallet address is derived automatically. |
+| `BSC_PRIVATE_KEY` | except help, markets and address-only positions | `0x` + 64 hex. Wallet address is derived automatically. |
 | `BSC_RPC` | no | Defaults to `https://bsc-dataseed.bnbchain.org`. |
 | `INTEGRATOR_ADDRESS` | no | Integrator wallet to receive trade fees. Optional. |
 | `INTEGRATOR_FEE_BPS` | no | Integrator fee in basis points (100 bps = 1%). Defaults to `0`. Any value > 0 requires `INTEGRATOR_ADDRESS` to be set. |
-| `BSC_WALLET_ADDRESS` | only for `monitor.js` | `trade.ts` derives this from `BSC_PRIVATE_KEY`. |
+| `BSC_WALLET_ADDRESS` | monitor or keyless positions | `positions` prefers the key-derived address. |
 | `SLACK_WEBHOOK`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `MONITOR_*` | optional | See `SKILL.md` §7 for the full list. |
 
 ### Usage
@@ -70,9 +70,32 @@ bun scripts/trade.ts
 bun scripts/trade.ts info 0xMARKET_ADDRESS
 
 # Trade
-bun scripts/trade.ts buy 0xMARKET_ADDRESS 1 10 [slippage%] # tokenId=1, 10 USDT
+bun scripts/trade.ts markets [--status live|ended|finalised] [--category <slug>] [--search <words>] [--limit 1..50]
+bun scripts/trade.ts positions                            # open positions and finalised, unclaimed ones
+bun scripts/trade.ts claim all                            # sequential claims, including Blitz
+bun scripts/trade.ts claim <market> [market2 ...]         # claim selected markets
+bun scripts/trade.ts buy <market> <tokenId[:usdt],...> <usdt> [slip%]
+bun scripts/trade.ts buy 0xMARKET_ADDRESS 1 10            # one outcome
+bun scripts/trade.ts buy 0xMARKET_ADDRESS 1,4 10          # 5 USDT each
+bun scripts/trade.ts buy 0xMARKET_ADDRESS 1:7,4:3 10      # 7 and 3 USDT
 bun scripts/trade.ts sell 0xMARKET_ADDRESS 1 100 [slippage%] # tokenId=1, 100 OT
+bun scripts/trade.ts sell 0xMARKET_ADDRESS 1 all # sell the largest whole-tick amount held
 ```
+
+Use integer token IDs and positive decimal amounts with up to 18 decimal places.
+Sales round down to 0.01 OT. With `all`, any smaller remainder stays in the wallet.
+Slippage defaults to 1% and accepts 0–99.99 in 0.01 percentage point steps.
+The CLI checks for V2 markets and approves only the trade amount when allowance is insufficient.
+Both claim commands skip unfinished markets and report the totals.
+
+`markets` needs no key. It defaults to 20 live markets ordered by volume.
+Quote multi-word searches like `--search "red team"`. All words must appear across
+the question and outcome names within the first five pages (up to 500 markets).
+`positions` uses the key-derived address or, without a key, `BSC_WALLET_ADDRESS`.
+
+Multi-outcome buys use one atomic Router multicall. An exact-total USDT approval
+is a separate transaction if the current allowance is lower. Explicit stakes must
+sum to the total. Equal splits assign leftover wei in input order.
 
 `bun run trade <cmd>` shortcuts the same thing via `package.json`.
 
