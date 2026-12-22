@@ -141,8 +141,8 @@ So:
 
 - `buy` prints `Sell straight back: …`, from a read-only simulation (`eth_simulateV1`) of the real buy followed
   by an immediate sell from the same wallet. `sell` prints `Exit cost: …` against the position's value.
-- Both **refuse at 10% or more, or when the cost can't be measured** (the RPC must support `eth_simulateV1`),
-  unless `--accept-exit-cost` is given. Add it only after the user has seen the number and accepts it: a
+- Both **refuse at 10% or more, or when the cost can't be measured** (for `buy`, the RPC must support
+  `eth_simulateV1`), unless `--accept-exit-cost` is given. Add it only after the user has seen the number and accepts it: a
   position bought then is effectively **held to resolution**, where a winner pays and a loser pays 0.
 - Always tell the user the exit cost in plain words before they decide, even when it is low, and name the
   market. If you suggest a market (for example for a first trade), choose one whose exit cost is low and
@@ -194,7 +194,8 @@ bun scripts/trade.ts blitz 1:0.5,4:0.2 0.7 --round <id> --market <address> --yes
 
 - Picks: tokenIds (`1,4`, each with `<usdt>`), `tokenId:stake` pairs, `all`, `random` or `random:<n>`.
   `<usdt>` is the stake **per pick**, not the total; the quote prints the round cost.
-- `--yes` needs `--round` and `--market` (round IDs restart daily) and more than 8 seconds before the round opens.
+- `--yes` needs `--round` and `--market` (round IDs restart daily), and a round opening in more than 8 seconds
+  and less than 10 minutes.
   It approves exactly the round cost if needed, simulates the mint at the round's open and signs it ahead of
   time, then broadcasts as soon as a simulation on the latest block passes (the chain has opened the round),
   and never after the base price's last second. It waits for settlement and claims what it minted; the market

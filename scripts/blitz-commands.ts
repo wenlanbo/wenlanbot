@@ -11,6 +11,9 @@ import {
 const fmt = (v: bigint) => formatUnits(v, 18);
 const ROUND_ID = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const POLL_MS = 150;
+const SIGN_LEAD_SECONDS = 5;
+const MAX_LEAD_SECONDS = 600;
+const SLIPPAGE = `${Number(BLITZ_SLIPPAGE_BIPS) / 100}%`;
 
 export type Round = BlitzTiming & { roundId: string | number; marketAddress: string; symbols?: unknown };
 export type MintQuote = { otOut: bigint; fee: bigint; dataGuess: Hex };
@@ -53,6 +56,7 @@ function address(raw: unknown, what: string): Address {
 async function priceClock(d: BlitzDeps, market: Address, tokens: bigint[], round: Round) {
   // Bound RPC work from untrusted API timestamps.
   if (round.tradingEnd - round.tradingStart > 60) throw new Error("Blitz trading interval exceeds probe limit (60 s)");
+  if (round.raceEnd - round.tradingStart > 600) throw new Error("Blitz round lasts over 10 minutes; refusing untrusted timing");
   const results = await Promise.allSettled(tokens.map(token => d.priceSchedule(market, token, round)));
   if (results.some(r => r.status === "rejected"))
     throw new Error(`could not read Blitz round ${safeText(String(round.roundId), 40)}'s price clock from BSC_RPC (it must support eth_call block overrides); nothing was sent`);
@@ -140,7 +144,7 @@ export async function blitz(argv: readonly string[], d: BlitzDeps): Promise<void
   const clock = await priceClock(d, market, legs.map(l => l.token), round);
   if (!clock.usable) throw new Error("no base-price window");
   for (const q of quoted)
-    d.log(`Round ${safeText(roundId, 40)} (${market}): ${q.token}=${q.name}, ${fmt(q.stake)} USDT -> ~${fmt(q.otOut)} OT (min ${fmt(q.minOut)}, 10% slippage), fee ${fmt(q.fee)} USDT`);
+    d.log(`Round ${safeText(roundId, 40)} (${market}): ${q.token}=${q.name}, ${fmt(q.stake)} USDT -> ~${fmt(q.otOut)} OT (min ${fmt(q.minOut)}, ${SLIPPAGE} slippage), fee ${fmt(q.fee)} USDT`);
   if (legs.length > 1 && legs.length === outcomes.length)
     d.log("Picks cover every outcome: this seeds the round. One pick must win, but fees and later buyers decide whether the payout beats the cost.");
   for (const s of clock.schedules) {
@@ -160,47 +164,55 @@ export async function blitz(argv: readonly string[], d: BlitzDeps): Promise<void
   }
 
   if (balance < cost) throw new Error(`USDT balance ${fmt(balance)} below round cost ${fmt(cost)}; nothing was sent`);
-  if (allowance < cost) await d.approve(cost);
-  // Check the mint against the round's first base-price second and size its gas, then sign it ahead of time.
-  const gas = await d.mintGasAt(data, tradingStart + 1).catch(error => {
-    throw new Error(`the mint fails in a simulation at the round's open (${safeText(String(error), 200)}); nothing was sent`);
-  });
-  const raw = await d.signMint(data, gas * 13n / 10n + 50_000n);
-  const before = await Promise.all(legs.map(l => d.holding(market, l.token)));
-  if (nowS() >= clock.entryStart) throw new Error("setup ran past the round's open; nothing was sent");
-
-  const startMs = tradingStart * 1000;
-  await d.sleep(Math.max(0, startMs - d.now()));
-  let hash: Hex | undefined, broadcastMs = 0, checks = 0;
-  while (d.now() < clock.entryEnd * 1000) {
-    checks++;
-    if (await d.mintOpen(data).catch(() => false)) {
-      // Never resend: once broadcast, the transaction may still land.
-      hash = await d.sendRaw(raw);
-      broadcastMs = d.now() - startMs;
-      break;
-    }
-    await d.sleep(POLL_MS);
-  }
-  if (!hash) {
-    d.log(`  Missed the base-price window (${checks} checks, the chain had not opened the round in time). Nothing was sent.`);
-    return;
-  }
-  d.log(`  Broadcast at +${(broadcastMs / 1000).toFixed(1)}s after ${checks} check(s): ${hash}`);
-  const status = await d.receipt(hash);
-  if (status !== "success") {
-    d.log(`  mint: reverted (late, or the price moved past the 10% floor). Only gas was spent. https://bscscan.com/tx/${hash}`);
-    return;
-  }
-  d.log(`  mint: success https://bscscan.com/tx/${hash}`);
-  // Claim only what this mint added, so tokens the wallet already held are left alone.
-  const after = await Promise.all(legs.map(l => d.holding(market, l.token)));
-  const minted = legs.map((l, i) => ({ token: l.token, amount: after[i]! - before[i]! })).filter(m => m.amount > 0n);
+  if (tradingStart > nowS() + MAX_LEAD_SECONDS)
+    throw new Error(`Blitz round ${roundId} opens more than ${MAX_LEAD_SECONDS / 60} minutes from now; quote a closer round. Nothing was sent`);
 
   const recovery = `When the round is finalised, claim with: bun scripts/trade.ts claim ${market}`;
-  let stopped = false;
+  let stopped = false, hash: Hex | undefined;
+  // Registered before anything is sent, so Ctrl-C at any point says what was and wasn't sent.
   const release = d.onInterrupt(() => { stopped = true; });
   try {
+    if (allowance < cost) await d.approve(cost);
+    // Sign close to the open, so the nonce and gas price are fresh.
+    await d.sleep(Math.max(0, (tradingStart - SIGN_LEAD_SECONDS) * 1000 - d.now()));
+    if (stopped) { d.log("Stopped before the round opened. No mint was sent."); return; }
+    // Check the mint against the round's open and size its gas, then sign it ahead of time.
+    const gas = await d.mintGasAt(data, tradingStart + 1).catch(error => {
+      throw new Error(`the mint fails in a simulation at the round's open (${safeText(String(error), 200)}); no mint was sent`);
+    });
+    const raw = await d.signMint(data, gas * 13n / 10n + 50_000n);
+    const before = await Promise.all(legs.map(l => d.holding(market, l.token)));
+    if (nowS() >= clock.entryStart) throw new Error("setup ran past the round's open; no mint was sent");
+
+    const startMs = tradingStart * 1000;
+    await d.sleep(Math.max(0, startMs - d.now()));
+    let broadcastMs = 0, checks = 0;
+    while (!stopped && d.now() < clock.entryEnd * 1000) {
+      checks++;
+      if (await d.mintOpen(data).catch(() => false)) {
+        // Never resend: once broadcast, the transaction may still land.
+        hash = await d.sendRaw(raw);
+        broadcastMs = d.now() - startMs;
+        break;
+      }
+      await d.sleep(POLL_MS);
+    }
+    if (!hash) {
+      d.log(stopped ? "Stopped. No mint was sent."
+        : `  Missed the base-price window (${checks} checks, the chain had not opened the round in time). No mint was sent.`);
+      return;
+    }
+    d.log(`  Broadcast at +${(broadcastMs / 1000).toFixed(1)}s after ${checks} check(s): ${hash}`);
+    const status = await d.receipt(hash);
+    if (status !== "success") {
+      d.log(`  mint: reverted (late, or the price moved past the ${SLIPPAGE} floor). Only gas was spent. https://bscscan.com/tx/${hash}`);
+      return;
+    }
+    d.log(`  mint: success https://bscscan.com/tx/${hash}`);
+    // Claim only what this mint added, so tokens the wallet already held are left alone.
+    const after = await Promise.all(legs.map(l => d.holding(market, l.token)));
+    const minted = legs.map((l, i) => ({ token: l.token, amount: after[i]! - before[i]! })).filter(m => m.amount > 0n);
+
     const deadline = raceEnd + 300;
     d.log(`  Waiting for the race to end at ${utc(raceEnd)} UTC and settle...`);
     while (!stopped && nowS() < deadline) {
@@ -220,6 +232,10 @@ export async function blitz(argv: readonly string[], d: BlitzDeps): Promise<void
     const net = payout - cost;
     d.log(`  claim: success https://bscscan.com/tx/${claimHash}`);
     d.log(`  Claimed ${fmt(payout)} USDT. Round net ${net < 0n ? "-" + fmt(-net) : fmt(net)} USDT (excludes gas).`);
+  } catch (error) {
+    // After a broadcast, never leave the user without the hash and the way to claim.
+    if (hash) d.log(`  Error after the mint was broadcast (${hash}): ${safeText(String(error), 300)}\n  ${recovery}`);
+    throw error;
   } finally {
     release();
   }

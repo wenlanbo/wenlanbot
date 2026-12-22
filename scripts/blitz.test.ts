@@ -116,3 +116,33 @@ test("picks and the price clock", () => {
   expect(blitzSchedule(round, probes(round, 5)).baseEnd).toBe(START + 5);
   expect(() => blitzSchedule(round, probes(round, 0))).toThrow();
 });
+
+test("Ctrl-C before the round opens sends no mint", async () => {
+  let interrupt = () => {};
+  const { d, output } = fakes({ onInterrupt: h => { interrupt = h; return () => {}; } });
+  const sleep = d.sleep;
+  d.sleep = mock(async (ms: number) => { interrupt(); await sleep(ms); });
+  await blitz(["1", "1", "--round", "7", "--market", market, "--yes"], d);
+  expect(d.sendRaw).not.toHaveBeenCalled();
+  expect(d.signMint).not.toHaveBeenCalled();
+  expect(output()).toContain("No mint was sent");
+});
+
+test("an error after the broadcast still prints the hash and the claim command", async () => {
+  const { d, output } = fakes({ receipt: mock(async () => { throw new Error("RPC timeout"); }) });
+  await expect(blitz(["1", "1", "--round", "7", "--market", market, "--yes"], d)).rejects.toThrow("RPC timeout");
+  expect(output()).toContain("Error after the mint was broadcast (0xhash)");
+  expect(output()).toContain(`claim with: bun scripts/trade.ts claim ${market}`);
+});
+
+test("--yes refuses a round more than 10 minutes away, and signs only shortly before the open", async () => {
+  const far = fakes();
+  far.d.now = () => (START - 700) * 1000;
+  await expect(blitz(["1", "1", "--round", "7", "--market", market, "--yes"], far.d)).rejects.toThrow("more than 10 minutes");
+  const { d } = fakes();
+  let signedAt = 0;
+  d.signMint = mock(async () => { signedAt = d.now() / 1000; return "0xsigned" as Hex; });
+  await blitz(["1", "1", "--round", "7", "--market", market, "--yes"], d);
+  expect(signedAt).toBeGreaterThanOrEqual(START - 5);
+  expect(signedAt).toBeLessThan(START);
+});

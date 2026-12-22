@@ -3,8 +3,8 @@
 General 42.space toolkit for BSC: `SKILL.md` (guide for agents *using* 42), `scripts/trade.ts` (private-key
 trading CLI) and `scripts/monitor.js` (position monitor). This file is for agents *working on* the repo.
 The Binance Agentic Wallet skill lives in the separate `wenlanbo/42space-binance-skill` repo (released publicly as
-`fortytwo-protocol/42-skill`); keep `baw` code there. Shared logic (`lib/terms.ts`, `lib/exit-cost.ts`,
-`lib/blitz.ts`, `lib/safe.ts`) is copied from it: port fixes in both directions.
+`fortytwo-protocol/42-skill`); keep `baw` code there. Shared logic (`scripts/lib/terms.ts`, `scripts/lib/exit-cost.ts`,
+`scripts/lib/blitz.ts`, `scripts/lib/safe.ts`) is copied from it: port fixes in both directions.
 
 ## Commands
 - Install: `bun install` (Bun 1.3.14; `bun install --frozen-lockfile` in CI)
