@@ -1,7 +1,7 @@
 import type { Address } from "viem";
 import { claimTargets, marketLine, marketOptions, page, position, type Positions } from "./lib/api.ts";
 
-async function fetchJson(path: string): Promise<unknown> {
+export async function fetchJson(path: string): Promise<unknown> {
   const response = await fetch("https://rest.ft.42.space/api/v1" + path, {
     signal: AbortSignal.timeout(10_000),
   });
